@@ -64,16 +64,21 @@ class Core
     function __construct()
     {
         defined('SWOOLE_VERSION') or define('SWOOLE_VERSION', intval(phpversion('swoole')));
-        defined('EASYSWOOLE_ROOT') or define('EASYSWOOLE_ROOT', realpath(getcwd()));
+        defined('IN_PHAR') or define('IN_PHAR', boolval(\Phar::running(false)));
+        defined('RUNNING_ROOT') or define('RUNNING_ROOT', realpath(getcwd()));
+        defined('EASYSWOOLE_ROOT') or define('EASYSWOOLE_ROOT', IN_PHAR ? \Phar::running() : realpath(getcwd()));
         defined('EASYSWOOLE_SERVER') or define('EASYSWOOLE_SERVER', 1);
         defined('EASYSWOOLE_WEB_SERVER') or define('EASYSWOOLE_WEB_SERVER', 2);
         defined('EASYSWOOLE_WEB_SOCKET_SERVER') or define('EASYSWOOLE_WEB_SOCKET_SERVER', 3);
-        $eventFile = EASYSWOOLE_ROOT . '/EasySwooleEvent.php';
+        //支持phar或者是其他打包方式
+        $eventFile = RUNNING_ROOT . '/EasySwooleEvent.php';
         if (!file_exists($eventFile)) {
-            throw new \RuntimeException("EasySwooleEvent.php file miss, check again or run php easyswoole.php install again");
-        } else {
-            require_once $eventFile;
+            $eventFile = EASYSWOOLE_ROOT . '/EasySwooleEvent.php';
+            if(!file_exists($eventFile)){
+                throw new \RuntimeException("EasySwooleEvent.php file miss, check again or run php easyswoole.php install again");
+            }
         }
+        require_once $eventFile;
     }
 
     function runMode(string|null $mode = null): string
@@ -135,7 +140,7 @@ class Core
         //创建临时目录    请以绝对路径，不然守护模式运行会有问题
         $tempDir = Config::getInstance()->getConf('TEMP_DIR');
         if (empty($tempDir)) {
-            $tempDir = EASYSWOOLE_ROOT . '/Temp';
+            $tempDir = RUNNING_ROOT . '/Temp';
             Config::getInstance()->setConf('TEMP_DIR', $tempDir);
         } else {
             $tempDir = rtrim($tempDir, '/');
@@ -147,7 +152,7 @@ class Core
 
         $logDir = Config::getInstance()->getConf('LOG.dir');
         if (empty($logDir)) {
-            $logDir = EASYSWOOLE_ROOT . '/Log';
+            $logDir = RUNNING_ROOT . '/Log';
             Config::getInstance()->setConf('LOG.dir', $logDir);
         } else {
             $logDir = rtrim($logDir, '/');
@@ -336,9 +341,12 @@ class Core
 
     public function loadEnv(): void
     {
-        $file = EASYSWOOLE_ROOT . "/{$this->runMode}.php";
+        $file = RUNNING_ROOT . "/{$this->runMode}.php";
         if (!file_exists($file)) {
-            throw new \RuntimeException("can not load config file {$this->runMode}.php");
+            $file = EASYSWOOLE_ROOT . "/{$this->runMode}.php";
+            if(!file_exists($file)){
+                throw new \RuntimeException("can not load config file {$this->runMode}.php");
+            }
         }
         Config::getInstance()->loadFile($file);
     }

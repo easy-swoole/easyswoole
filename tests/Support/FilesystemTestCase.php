@@ -16,6 +16,14 @@ abstract class FilesystemTestCase extends TestCase
         mkdir($this->directory, 0700);
     }
 
+    protected function createProjectRoots(): void
+    {
+        define('EASYSWOOLE_ROOT', $this->directory . '/app');
+        define('RUNNING_ROOT', $this->directory . '/runtime');
+        mkdir(EASYSWOOLE_ROOT, 0700);
+        mkdir(RUNNING_ROOT, 0700);
+    }
+
     protected function tearDown(): void
     {
         $iterator = new \RecursiveIteratorIterator(

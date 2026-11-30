@@ -21,7 +21,7 @@ class InstallAction extends FrameworkAction
 
     protected function handle(Input $input): CommandResult
     {
-        $manifestPath = EASYSWOOLE_ROOT . '/composer.json';
+        $manifestPath = RUNNING_ROOT . '/composer.json';
         $manifest = file_get_contents($manifestPath);
         if ($manifest === false) {
             return CommandResult::failure('cannot read composer.json');
@@ -53,7 +53,7 @@ class InstallAction extends FrameworkAction
         $summary = [];
         $skippedExamples = false;
         foreach ($resources as $file => $template) {
-            $destination = EASYSWOOLE_ROOT . '/' . $file;
+            $destination = RUNNING_ROOT . '/' . $file;
             $exists = file_exists($destination);
             $example = isset($examples[$file]);
 
@@ -110,7 +110,7 @@ class InstallAction extends FrameworkAction
         if (!function_exists('exec')) {
             return null;
         }
-        exec('composer --working-dir=' . escapeshellarg(EASYSWOOLE_ROOT) . ' dump-autoload', $output, $exitCode);
+        exec('composer --working-dir=' . escapeshellarg(RUNNING_ROOT) . ' dump-autoload', $output, $exitCode);
         return $exitCode;
     }
 }

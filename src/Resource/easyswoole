@@ -1,37 +1,63 @@
 <?php
 
-
+use Composer\Autoload\ClassLoader;
 use EasySwoole\EasySwoole\Command\CommandRunner;
 
+$pharFile = extension_loaded('phar') ? Phar::running(false) : '';
+defined('IN_PHAR') or define('IN_PHAR', $pharFile !== '');
 
-$file = null;
-$trys = [
-    __DIR__ . '/../../../autoload.php',
-    __DIR__ . '/../../vendor/autoload.php',
-    __DIR__ . '/../vendor/autoload.php',
-    __DIR__ . '/vendor/autoload.php'
-];
-foreach ($trys as $file) {
-    if (file_exists($file)) {
-        require $file;
+if ($pharFile !== '') {
+    defined('EASYSWOOLE_ROOT') or define('EASYSWOOLE_ROOT', Phar::running());
+    defined('RUNNING_ROOT') or define('RUNNING_ROOT', dirname($pharFile));
+}
+
+// 外部启动器可在载入入口前分别指定应用目录和运行目录。
+$candidates = [];
+if (defined('EASYSWOOLE_ROOT')) {
+    $candidates[] = EASYSWOOLE_ROOT . '/vendor/autoload.php';
+}
+if (defined('RUNNING_ROOT')) {
+    $candidates[] = RUNNING_ROOT . '/vendor/autoload.php';
+}
+if (!defined('EASYSWOOLE_ROOT') || !defined('RUNNING_ROOT')) {
+    $candidates[] = __DIR__ . '/../../../autoload.php';
+    $candidates[] = __DIR__ . '/../../vendor/autoload.php';
+    $candidates[] = __DIR__ . '/../vendor/autoload.php';
+    $candidates[] = __DIR__ . '/vendor/autoload.php';
+}
+
+$autoloadFile = null;
+foreach ($candidates as $candidate) {
+    if (is_file($candidate)) {
+        $autoloadFile = $candidate;
         break;
     }
 }
-
-if (!file_exists($file)) {
+if ($autoloadFile === null) {
     fwrite(STDERR, "include composer autoload.php fail\n");
     exit(1);
 }
 
-$realCwd = substr(realpath($file),0,-strlen("/vendor/autoload.php"));
-
-defined('IN_PHAR') or define('IN_PHAR', boolval(\Phar::running(false)));
-defined('RUNNING_ROOT') or define('RUNNING_ROOT', $realCwd);
-defined('EASYSWOOLE_ROOT') or define('EASYSWOOLE_ROOT', IN_PHAR ? \Phar::running() : $realCwd);
-
-if(file_exists(EASYSWOOLE_ROOT.'/bootstrap.php')){
-    require_once EASYSWOOLE_ROOT.'/bootstrap.php';
+if (!defined('EASYSWOOLE_ROOT') || !defined('RUNNING_ROOT')) {
+    $projectRoot = dirname(realpath($autoloadFile) ?: $autoloadFile, 2);
+    defined('EASYSWOOLE_ROOT') or define('EASYSWOOLE_ROOT', $projectRoot);
+    defined('RUNNING_ROOT') or define('RUNNING_ROOT', $projectRoot);
 }
 
+require $autoloadFile;
+if (EASYSWOOLE_ROOT !== RUNNING_ROOT && $autoloadFile === RUNNING_ROOT . '/vendor/autoload.php'
+    && is_dir(EASYSWOOLE_ROOT . '/App')) {
+    // 磁盘 vendor 可能带有优化后的 classmap，优先从包内解析 App 的 PSR-4 类。
+    $appLoader = new ClassLoader();
+    $appLoader->setPsr4('App\\', EASYSWOOLE_ROOT . '/App');
+    $appLoader->register(true);
+}
+
+foreach (array_unique([EASYSWOOLE_ROOT, RUNNING_ROOT]) as $root) {
+    if (is_file($root . '/bootstrap.php')) {
+        require_once $root . '/bootstrap.php';
+        break;
+    }
+}
 
 exit(CommandRunner::getInstance()->run(array_slice($argv, 1)));
