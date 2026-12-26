@@ -6,9 +6,10 @@ namespace EasySwoole\EasySwoole\Internal\Command\DefaultCommand;
 
 use EasySwoole\Command\Definition\ActionDefinition;
 use EasySwoole\Command\Definition\Option;
-use EasySwoole\Command\Result\CommandResult;
 use EasySwoole\Command\Input\Input;
+use EasySwoole\Command\Result\CommandResult;
 use EasySwoole\EasySwoole\Internal\Command\FrameworkAction;
+use RuntimeException;
 
 class InstallAction extends FrameworkAction
 {
@@ -72,10 +73,10 @@ class InstallAction extends FrameworkAction
 
             $directory = dirname($destination);
             if (!is_dir($directory) && !mkdir($directory, 0777, true) && !is_dir($directory)) {
-                throw new \RuntimeException("cannot create directory {$directory}");
+                throw new RuntimeException("cannot create directory {$directory}");
             }
             if (!copy(dirname(__DIR__, 3) . '/Resource/' . $template, $destination)) {
-                throw new \RuntimeException("cannot write {$file}");
+                throw new RuntimeException("cannot write {$file}");
             }
             $summary[] = ($exists ? 'Updated: ' : 'Created: ') . $file;
         }

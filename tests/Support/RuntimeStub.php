@@ -6,6 +6,7 @@ namespace EasySwoole\EasySwoole\Test\Support;
 
 use EasySwoole\EasySwoole\Internal\Bridge\Reply;
 use EasySwoole\EasySwoole\Internal\Command\RuntimeClient;
+use Throwable;
 
 /** 记录跨进程请求，测试交互不会直接向本机 PID 发信号。 */
 class RuntimeStub extends RuntimeClient
@@ -16,7 +17,7 @@ class RuntimeStub extends RuntimeClient
     {
         $this->calls[] = [$action, $arguments, $timeout];
         $reply = array_shift($this->replies);
-        if ($reply instanceof \Throwable) { throw $reply; }
+        if ($reply instanceof Throwable) { throw $reply; }
         if (is_callable($reply)) { return $reply($action, $arguments, $timeout); }
         return $reply ?? Reply::success();
     }

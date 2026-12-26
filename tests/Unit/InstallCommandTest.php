@@ -6,7 +6,9 @@ namespace EasySwoole\EasySwoole\Test\Unit;
 
 use EasySwoole\Command\Application;
 use EasySwoole\Command\Console\Console;
+use EasySwoole\EasySwoole\Ability\CommandRunner;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\InstallAction;
+use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\InstallCommand;
 use EasySwoole\EasySwoole\Test\Support\{FilesystemTestCase, TestConsole};
 use PHPUnit\Framework\Attributes\{PreserveGlobalState, RunTestsInSeparateProcesses};
 
@@ -27,7 +29,7 @@ final class InstallCommandTest extends FilesystemTestCase
             public function __construct(private ?int $composerStatus) {}
             protected function dumpAutoload(): ?int { return $this->composerStatus; }
         };
-        $app = new Application(); $app->addCommand(new \EasySwoole\EasySwoole\Internal\Command\DefaultCommand\InstallCommand(['' => $command])); return $app;
+        $app = new Application(); $app->addCommand(new InstallCommand(['' => $command])); return $app;
     }
 
     public function testNoninteractiveInstallCreatesRequiredResourcesAndPreservesExistingConfig(): void
@@ -106,7 +108,7 @@ final class InstallCommandTest extends FilesystemTestCase
         putenv('PATH=' . $this->directory . PATH_SEPARATOR . $path);
         try {
             $console = new TestConsole((object)['interactive' => false, 'inputs' => [], 'prompts' => []]);
-            $result = (new \EasySwoole\EasySwoole\Ability\CommandRunner())->dispatch(['install'], $console);
+            $result = (new CommandRunner())->dispatch(['install'], $console);
         } finally {
             putenv($path === false ? 'PATH' : 'PATH=' . $path);
         }

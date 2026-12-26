@@ -1,12 +1,16 @@
 <?php
 
+use App\HttpController\Index;
+use EasySwoole\HttpAnnotation\AnnotationChecker;
+use EasySwoole\HttpAnnotation\Document\Document;
+
 // 在源码项目执行 php http-document.php，先检查声明，再生成文档。
 require_once __DIR__ . '/vendor/autoload.php';
 
 $path = __DIR__ . '/App/HttpController';
-\EasySwoole\HttpAnnotation\AnnotationChecker::check($path);
-$document = new \EasySwoole\HttpAnnotation\Document\Document($path);
-$document->getConfig()->setPathMap([\App\HttpController\Index::class => ['test' => '/hello/{who}']]);
+AnnotationChecker::check($path);
+$document = new Document($path);
+$document->getConfig()->setPathMap([Index::class => ['test' => '/hello/{who}']]);
 $html = $document->scan2Html();
 $target = __DIR__ . '/http-document.html';
 if (file_put_contents($target, $html) === false) {

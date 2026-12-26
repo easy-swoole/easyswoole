@@ -4,13 +4,17 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Test\Unit;
 
+use App\HttpController\ConventionProbe;
+use Composer\Autoload\ClassLoader;
 use EasySwoole\Component\Container\Di;
 use EasySwoole\EasySwoole\Ability\CommandRunner;
 use EasySwoole\EasySwoole\Config;
 use EasySwoole\EasySwoole\Core;
+use EasySwoole\EasySwoole\EasySwooleEvent;
 use EasySwoole\EasySwoole\SysConst;
 use EasySwoole\EasySwoole\Test\Support\FilesystemTestCase;
 use PHPUnit\Framework\Attributes\{DataProvider, PreserveGlobalState, RunTestsInSeparateProcesses};
+use ReflectionClass;
 
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
@@ -62,7 +66,9 @@ final class CommandBootstrapTest extends FilesystemTestCase
         $this->fixture('app/App/LauncherProbe.php', '<?php namespace App; class LauncherProbe {}');
         $this->fixture('app/bootstrap.php', <<<'PHP'
             <?php
-            echo (new ReflectionClass(\App\LauncherProbe::class))->getFileName(), PHP_EOL;
+            use App\LauncherProbe;
+
+            echo (new ReflectionClass(LauncherProbe::class))->getFileName(), PHP_EOL;
             PHP);
         $launcher = $this->fixture('launcher.php', <<<'PHP'
             <?php
@@ -144,7 +150,7 @@ final class CommandBootstrapTest extends FilesystemTestCase
         restore_error_handler();
 
         $config = Config::getInstance();
-        $eventFile = (new \ReflectionClass(\EasySwoole\EasySwoole\EasySwooleEvent::class))->getFileName();
+        $eventFile = (new ReflectionClass(EasySwooleEvent::class))->getFileName();
         self::assertSame(realpath($this->directory . '/' . $expectedEventRoot . '/EasySwooleEvent.php'), $eventFile);
         self::assertSame(realpath($this->directory . '/' . $expectedConfigRoot . '/produce.php'), $config->getConf('source'));
         self::assertDirectoryExists(RUNNING_ROOT . '/Temp');
@@ -180,17 +186,19 @@ final class CommandBootstrapTest extends FilesystemTestCase
     {
         mkdir(EASYSWOOLE_ROOT . '/App/HttpController', 0700, true);
         $this->fixture('app/App/HttpController/ConventionProbe.php', '<?php namespace App\HttpController;'
-            . ' class ConventionProbe extends \EasySwoole\HttpAnnotation\AnnotationController {'
-            . ' #[\EasySwoole\HttpAnnotation\Attributes\Api] ' . $method . ' }');
-        $loader = new \Composer\Autoload\ClassLoader();
+            . ' use EasySwoole\HttpAnnotation\AnnotationController;'
+            . ' use EasySwoole\HttpAnnotation\Attributes\Api;'
+            . ' class ConventionProbe extends AnnotationController {'
+            . ' #[Api] ' . $method . ' }');
+        $loader = new ClassLoader();
         $loader->setPsr4('App\\', EASYSWOOLE_ROOT . '/App');
         $loader->register(true);
         try {
             $result = (new CommandRunner())->dispatch(['http', 'check', '--mode=missing']);
             self::assertSame($exitCode, $result->exitCode, $result->message);
             // 确认控制器实际参与检查，避免空扫描被误认为通过。
-            self::assertTrue(class_exists(\App\HttpController\ConventionProbe::class, false));
-            self::assertFalse(class_exists(\EasySwoole\EasySwoole\EasySwooleEvent::class, false));
+            self::assertTrue(class_exists(ConventionProbe::class, false));
+            self::assertFalse(class_exists(EasySwooleEvent::class, false));
             self::assertDirectoryDoesNotExist(RUNNING_ROOT . '/Temp');
             self::assertDirectoryDoesNotExist(RUNNING_ROOT . '/Log');
             if ($exitCode === 0) {

@@ -40,6 +40,8 @@
 
 继续支持 `Core::getInstance()->initialize($mode)->createServer()->start()`。`EasySwooleEvent::initialize()`、`mainServerCreate(EventRegister $register)` 使用 Runtime 中的 EventRegister，事件名称、参数形式和使用方式保持原有约定，不新增项目必须实现的生命周期钩子。Task、Crontab 的既有业务单例入口继续保留。
 
+主服务监听参数及 Swoole 运行配置应在 `Core::createServer()` 前通过配置文件或 `EasySwooleEvent::initialize()` 确定。`mainServerCreate()` 执行时主 Server 已按配置创建，不用于修改这些配置，包括重新写入对应配置项或通过主 Server 的 `set()` 覆盖设置。该阶段继续用于事件注册、附属监听、组件配置和进程登记；框架不为错误阶段修改主服务配置增加同步或回填逻辑。
+
 ## 依赖约束
 
 | 项目 | 4.0 约束 | 依据 |

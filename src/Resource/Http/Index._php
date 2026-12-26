@@ -2,11 +2,14 @@
 
 namespace App\HttpController;
 
+use EasySwoole\EasySwoole\Core;
 use EasySwoole\HttpAnnotation\AnnotationController;
 use EasySwoole\HttpAnnotation\Attributes\{Api, ApiGroup, Param};
 use EasySwoole\HttpAnnotation\Enum\ParamFrom;
 use EasySwoole\HttpAnnotation\Exception\ParamValidateFail;
 use EasySwoole\HttpAnnotation\Exception\RequestMethodNotAllow;
+use ReflectionClass;
+use Throwable;
 
 #[ApiGroup(groupName: '示例接口')]
 class Index extends AnnotationController
@@ -14,7 +17,7 @@ class Index extends AnnotationController
     #[Api(description: '欢迎页面')]
     public function index(): void
     {
-        $directory = dirname((new \ReflectionClass(\EasySwoole\EasySwoole\Core::class))->getFileName());
+        $directory = dirname((new ReflectionClass(Core::class))->getFileName());
         $this->response()->withHeader('Content-Type', 'text/html;charset=utf-8');
         $this->response()->write(file_get_contents($directory . '/Resource/Http/welcome.html'));
     }
@@ -25,7 +28,7 @@ class Index extends AnnotationController
         $this->writeJson(200, ['greeting' => '你好，' . $who]);
     }
 
-    protected function onException(\Throwable $error): void
+    protected function onException(Throwable $error): void
     {
         if ($error instanceof ParamValidateFail) {
             $this->writeJson(400, ['field' => $error->getFieldPath()], $error->getMessage());

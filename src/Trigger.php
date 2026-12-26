@@ -12,6 +12,7 @@ namespace EasySwoole\EasySwoole;
 use EasySwoole\Component\Singleton;
 use EasySwoole\EasySwoole\AbstractInterface\Log\TriggerInterface;
 use EasySwoole\EasySwoole\AbstractInterface\Log\TriggerLocation;
+use Throwable;
 
 class Trigger
 {
@@ -53,7 +54,7 @@ class Trigger
         $this->trigger->error($msg,$errorCode,$location);
     }
 
-    public function throwable(\Throwable $throwable)
+    public function throwable(Throwable $throwable)
     {
         if($this->onThrowable){
             $ret = call_user_func($this->onThrowable,$throwable);

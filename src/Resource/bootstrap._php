@@ -1,4 +1,6 @@
 <?php
 
+use EasySwoole\EasySwoole\Ability\CommandRunner;
+
 // 在这里定义常量、扩展自动加载或注册组件命令。
-// \EasySwoole\EasySwoole\Ability\CommandRunner::getInstance()->addProvider($provider);
+// CommandRunner::getInstance()->addProvider($provider);

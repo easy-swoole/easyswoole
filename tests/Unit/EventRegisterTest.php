@@ -7,12 +7,13 @@ namespace EasySwoole\EasySwoole\Test\Unit;
 use EasySwoole\EasySwoole\Runtime\EventRegister;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use ReflectionClass;
 
 final class EventRegisterTest extends TestCase
 {
     public static function events(): iterable
     {
-        foreach ((new \ReflectionClass(EventRegister::class))->getConstants() as $name => $event) {
+        foreach ((new ReflectionClass(EventRegister::class))->getConstants() as $name => $event) {
             yield $name => [$event];
         }
     }

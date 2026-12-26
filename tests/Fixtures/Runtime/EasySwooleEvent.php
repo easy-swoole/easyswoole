@@ -4,20 +4,27 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole;
 
+use EasySwoole\Component\Container\Di;
+use EasySwoole\Crontab\JobInterface;
 use EasySwoole\EasySwoole\Ability\Crontab;
 use EasySwoole\EasySwoole\Ability\ProcessRegistry;
+use EasySwoole\EasySwoole\AbstractInterface\Event;
 use EasySwoole\EasySwoole\Runtime\EventRegister;
 use EasySwoole\Process\{AbstractProcess, ProcessConfig};
+use EasySwoole\Task\AbstractInterface\TaskInterface;
+use RuntimeException;
+use Swoole\Timer;
+use Throwable;
 
 final class RuntimeTestProcess extends AbstractProcess
 {
     protected function run(mixed $argument): void
     {
-        \Swoole\Timer::tick(100, static function (): void {});
+        Timer::tick(100, static function (): void {});
     }
 }
 
-final class RuntimeTestJob implements \EasySwoole\Crontab\JobInterface
+final class RuntimeTestJob implements JobInterface
 {
     public function jobName(): string { return 'demo'; }
     public function crontabRule(): string { return '* * * * *'; }
@@ -26,16 +33,16 @@ final class RuntimeTestJob implements \EasySwoole\Crontab\JobInterface
         file_put_contents(RUNNING_ROOT . '/jobs', "run\n", FILE_APPEND);
         return 'done';
     }
-    public function onException(\Throwable $error): void { throw $error; }
+    public function onException(Throwable $error): void { throw $error; }
 }
 
-final class RuntimeTestTask implements \EasySwoole\Task\AbstractInterface\TaskInterface
+final class RuntimeTestTask implements TaskInterface
 {
     public function run(int $taskId, int $workerIndex): mixed { return ['worker' => $workerIndex, 'value' => 'done']; }
-    public function onException(\Throwable $error, int $taskId, int $workerIndex): mixed { throw $error; }
+    public function onException(Throwable $error, int $taskId, int $workerIndex): mixed { throw $error; }
 }
 
-final class EasySwooleEvent implements \EasySwoole\EasySwoole\AbstractInterface\Event
+final class EasySwooleEvent implements Event
 {
     public static function initialize()
     {
@@ -44,7 +51,7 @@ final class EasySwooleEvent implements \EasySwoole\EasySwoole\AbstractInterface\
             ->setProcessName('Runtime.custom')->setProcessGroup('Runtime.custom');
         ProcessRegistry::getInstance()->addProcess(new RuntimeTestProcess($config));
         Crontab::getInstance()->register(new RuntimeTestJob());
-        $di = \EasySwoole\Component\Container\Di::getInstance();
+        $di = Di::getInstance();
         $di->set(SysConst::HTTP_GLOBAL_ON_REQUEST, static function ($request, $response): bool {
             $path = $request->getUri()->getPath();
             file_put_contents(RUNNING_ROOT . '/http-hooks', "before:{$path}\n", FILE_APPEND);
@@ -58,14 +65,14 @@ final class EasySwooleEvent implements \EasySwoole\EasySwoole\AbstractInterface\
         $di->set(SysConst::HTTP_GLOBAL_AFTER_REQUEST, static function ($request, $response): void {
             $path = $request->getUri()->getPath();
             file_put_contents(RUNNING_ROOT . '/http-hooks', "after:{$path}\n", FILE_APPEND);
-            if ($path === '/afterFailure') { throw new \RuntimeException('after request failed'); }
+            if ($path === '/afterFailure') { throw new RuntimeException('after request failed'); }
         });
         $di->set(SysConst::HTTP_EXCEPTION_HANDLER, static function ($error, $request, $response): void {
             if ($request->getUri()->getPath() === '/handledFailure') {
                 $response->withStatus(409)->write('handled');
                 return;
             }
-            throw new \RuntimeException('exception handler failed', previous: $error);
+            throw new RuntimeException('exception handler failed', previous: $error);
         });
 
     }

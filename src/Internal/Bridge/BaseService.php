@@ -4,15 +4,16 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Internal\Bridge;
 
-use EasySwoole\EasySwoole\Internal\Command\Utility;
-use EasySwoole\EasySwoole\Config;
-use EasySwoole\EasySwoole\Core;
+use EasySwoole\Crontab\Protocol\Response;
 use EasySwoole\EasySwoole\Ability\Crontab;
 use EasySwoole\EasySwoole\Ability\ProcessRegistry;
 use EasySwoole\EasySwoole\Ability\TaskManager;
-use EasySwoole\Crontab\Protocol\Response;
+use EasySwoole\EasySwoole\Config;
+use EasySwoole\EasySwoole\Core;
+use EasySwoole\EasySwoole\Internal\Command\Utility;
 use Swoole\Process;
 use Swoole\Server;
+use Throwable;
 
 /** 运行侧显式操作。CLI 的选择、确认和渲染不进入这里。 */
 class BaseService
@@ -170,7 +171,7 @@ class BaseService
                     unset($single['taskNames']);
                     $single['taskName'] = $name;
                     $reply = $this->crontabAction($action, $single);
-                } catch (\Throwable $error) { $reply = Reply::failure($error->getMessage()); }
+                } catch (Throwable $error) { $reply = Reply::failure($error->getMessage()); }
                 $results[$name] = ['code' => $reply->code, 'message' => $reply->message];
                 $failed = $failed || !$reply->isSuccess();
             }

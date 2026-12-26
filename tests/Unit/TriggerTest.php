@@ -9,6 +9,7 @@ use EasySwoole\EasySwoole\AbstractInterface\Log\TriggerLocation;
 use EasySwoole\EasySwoole\Trigger;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 final class TriggerTest extends TestCase
 {
@@ -61,7 +62,7 @@ final class TriggerTest extends TestCase
     #[DataProvider('callbackResults')]
     public function testThrowableCallbackOnlyInterceptsStrictFalse(mixed $result, bool $forward): void
     {
-        $exception = new \RuntimeException('failure');
+        $exception = new RuntimeException('failure');
         $handler = $this->createMock(TriggerInterface::class);
         $handler->expects($forward ? self::once() : self::never())->method('throwable')->with($exception);
         $trigger = new Trigger($handler);
@@ -73,7 +74,7 @@ final class TriggerTest extends TestCase
 
     public function testThrowableIsForwardedWithoutCallback(): void
     {
-        $exception = new \RuntimeException('failure');
+        $exception = new RuntimeException('failure');
         $handler = $this->createMock(TriggerInterface::class);
         $handler->expects(self::once())->method('throwable')->with($exception);
         (new Trigger($handler))->throwable($exception);

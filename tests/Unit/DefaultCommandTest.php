@@ -6,10 +6,13 @@ namespace EasySwoole\EasySwoole\Test\Unit;
 
 use EasySwoole\Command\Application;
 use EasySwoole\Command\Contracts\CommandInterface;
-use EasySwoole\Command\Input\InputParser;
 use EasySwoole\Command\Input\InputBinder;
-use EasySwoole\EasySwoole\Internal\Command\DefaultCommandProvider;
+use EasySwoole\Command\Input\InputParser;
 use EasySwoole\EasySwoole\Ability\CommandRunner;
+use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerCommand;
+use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerStopAction;
+use EasySwoole\EasySwoole\Internal\Command\DefaultCommandProvider;
+use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 
 final class DefaultCommandTest extends TestCase
@@ -103,9 +106,9 @@ final class DefaultCommandTest extends TestCase
 
     public function testWrongOperationHandlerCannotBeInjectedIntoAnotherAction(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
-        new \EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerCommand([
-            'start' => new \EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerStopAction(),
+        $this->expectException(InvalidArgumentException::class);
+        new ServerCommand([
+            'start' => new ServerStopAction(),
         ]);
     }
 }

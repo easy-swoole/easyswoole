@@ -10,10 +10,13 @@ use EasySwoole\EasySwoole\AbstractInterface\Log\TriggerLocation;
 use EasySwoole\EasySwoole\Logger;
 use EasySwoole\EasySwoole\Utility\DefaultTrigger;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
-#[\PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses]
-#[\PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 final class DefaultTriggerTest extends TestCase
 {
     private function installLogger(LoggerInterface $handler): void
@@ -50,7 +53,7 @@ final class DefaultTriggerTest extends TestCase
 
     public function testThrowableIncludesLocationAndCustomCategory(): void
     {
-        $exception = new \RuntimeException('failure');
+        $exception = new RuntimeException('failure');
         $handler = $this->createMock(LoggerInterface::class);
         $handler->expects(self::once())->method('log')->with(
             "failure at file:{$exception->getFile()} line:{$exception->getLine()}", LogLevelEnum::ERROR, 'custom'
@@ -64,6 +67,6 @@ final class DefaultTriggerTest extends TestCase
         $handler = $this->createMock(LoggerInterface::class);
         $handler->expects(self::once())->method('log')->with(self::stringContains('failure at file:'), LogLevelEnum::ERROR, 'trigger')->willReturn(true);
         $this->installLogger($handler);
-        (new DefaultTrigger())->throwable(new \RuntimeException('failure'));
+        (new DefaultTrigger())->throwable(new RuntimeException('failure'));
     }
 }

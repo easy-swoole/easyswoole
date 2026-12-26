@@ -3,6 +3,7 @@
 namespace EasySwoole\EasySwoole\Runtime;
 
 use EasySwoole\Component\Container\MultiContainer;
+use ReflectionClass;
 
 /** 回调按注册顺序执行；set 替换整个事件列表，add 追加回调。 */
 class EventRegister extends MultiContainer
@@ -32,7 +33,7 @@ class EventRegister extends MultiContainer
 
     function __construct(array|null $allowKeys = null)
     {
-        $Ref = new \ReflectionClass(self::class);
+        $Ref = new ReflectionClass(self::class);
         $constants = $Ref->getConstants();
         parent::__construct(array_values($constants));
     }

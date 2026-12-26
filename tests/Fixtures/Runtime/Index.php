@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace App\HttpController;
 
+use EasySwoole\EasySwoole\Ability\TaskManager;
+use EasySwoole\EasySwoole\RuntimeTestTask;
 use EasySwoole\HttpAnnotation\AnnotationController;
 use EasySwoole\HttpAnnotation\Attributes\{Api, Param};
 use EasySwoole\HttpAnnotation\Enum\ParamFrom;
+use RuntimeException;
 
 final class Index extends AnnotationController
 {
@@ -19,18 +22,18 @@ final class Index extends AnnotationController
     #[Api]
     public function task(): void
     {
-        $result = \EasySwoole\EasySwoole\Ability\TaskManager::getInstance()->sync(new \EasySwoole\EasySwoole\RuntimeTestTask());
+        $result = TaskManager::getInstance()->sync(new RuntimeTestTask());
         $this->writeJson(200, $result);
     }
 
     #[Api]
-    public function failure(): void { throw new \RuntimeException('private exception detail'); }
+    public function failure(): void { throw new RuntimeException('private exception detail'); }
 
     #[Api]
     public function fileFailure(): void
     {
         $this->response()->sendFile(RUNNING_ROOT . '/secret');
-        throw new \RuntimeException('failed file response');
+        throw new RuntimeException('failed file response');
     }
 
     #[Api]
@@ -51,7 +54,7 @@ final class Index extends AnnotationController
     public function download(): void { $this->response()->sendFile(RUNNING_ROOT . '/secret'); }
 
     #[Api]
-    public function handledFailure(): void { throw new \RuntimeException('handled failure'); }
+    public function handledFailure(): void { throw new RuntimeException('handled failure'); }
 
     #[Api]
     public function afterFailure(): void { $this->response()->write('partial body'); }

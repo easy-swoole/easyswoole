@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Swoole\Process;
+
 /**
  * 真实多进程验收：服务进程与 CLI 分别启动，所有文件写入临时项目。
  * 执行：php tests/Integration/run.php。失败时保留临时目录和日志。
@@ -238,7 +240,7 @@ final class RuntimeIntegration
     {
         if (is_file($this->descriptionPath())) {
             $pid = $this->description()['masterPid'];
-            \Swoole\Process::kill($pid, SIGTERM);
+            Process::kill($pid, SIGTERM);
         }
         if (is_resource($this->server)) {
             for ($i = 0; $i < 150 && proc_get_status($this->server)['running']; $i++) { usleep(20000); }

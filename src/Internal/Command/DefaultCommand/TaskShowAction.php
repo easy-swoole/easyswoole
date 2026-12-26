@@ -5,11 +5,12 @@ declare(strict_types=1);
 namespace EasySwoole\EasySwoole\Internal\Command\DefaultCommand;
 
 use EasySwoole\Command\Definition\ActionDefinition;
-use EasySwoole\Command\Result\CommandResult;
 use EasySwoole\Command\Definition\Option;
 use EasySwoole\Command\Input\Input;
+use EasySwoole\Command\Result\CommandResult;
 use EasySwoole\EasySwoole\Internal\Command\FrameworkAction;
 use EasySwoole\EasySwoole\Internal\Command\Utility;
+use UnexpectedValueException;
 
 
 class TaskShowAction extends FrameworkAction
@@ -31,16 +32,16 @@ class TaskShowAction extends FrameworkAction
         }
         $rows = $reply->data;
         if (!is_array($rows)) {
-            throw new \UnexpectedValueException('invalid Task status');
+            throw new UnexpectedValueException('invalid Task status');
         }
         foreach ($rows as $row) {
             foreach (['pid', 'accepting', 'running', 'success', 'fail'] as $field) {
                 if (!is_array($row) || !isset($row[$field]) || !is_int($row[$field]) || $row[$field] < 0) {
-                    throw new \UnexpectedValueException('invalid Task status');
+                    throw new UnexpectedValueException('invalid Task status');
                 }
             }
             if ($row['pid'] === 0 || !in_array($row['accepting'], [0, 1], true)) {
-                throw new \UnexpectedValueException('invalid Task status');
+                throw new UnexpectedValueException('invalid Task status');
             }
         }
         $result->data = $rows;

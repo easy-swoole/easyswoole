@@ -9,6 +9,7 @@ use EasySwoole\Command\Input\Input;
 use EasySwoole\Command\Result\CommandResult;
 use EasySwoole\EasySwoole\Internal\Command\FrameworkAction;
 use EasySwoole\EasySwoole\Internal\Command\Utility;
+use UnexpectedValueException;
 
 /** 暂停、恢复和立即执行共用的目标选择与确认流程。 */
 abstract class CrontabTaskAction extends FrameworkAction
@@ -32,7 +33,7 @@ abstract class CrontabTaskAction extends FrameworkAction
         }
         $snapshot = $this->runtime->call('crontabInfo');
         if (!$snapshot->isSuccess()) { return CommandResult::failure($snapshot->message); }
-        if (!is_array($snapshot->data)) { throw new \UnexpectedValueException('invalid crontab task list returned by Bridge'); }
+        if (!is_array($snapshot->data)) { throw new UnexpectedValueException('invalid crontab task list returned by Bridge'); }
         if (!$snapshot->data) { return CommandResult::success('no crontab tasks available', []); }
         $choices = [];
         foreach ($snapshot->data as $name => $task) {

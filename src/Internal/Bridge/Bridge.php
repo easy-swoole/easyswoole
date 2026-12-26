@@ -9,7 +9,9 @@ use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 use EasySwoole\EasySwoole\Trigger;
 use EasySwoole\Process\Socket\AbstractUnixProcess;
 use EasySwoole\Process\Socket\UnixProcessConfig;
+use InvalidArgumentException;
 use Swoole\Coroutine\Socket;
+use Throwable;
 
 /** 框架内置管理进程，启动时不等待其他组件就绪。 */
 class Bridge extends AbstractUnixProcess
@@ -36,7 +38,7 @@ class Bridge extends AbstractUnixProcess
             $request = Protocol::receive($client, $deadline, $this->maxPacketSize);
             $timeout = $request['timeout'] ?? 3;
             if ((!is_int($timeout) && !is_float($timeout)) || !is_finite((float) $timeout) || $timeout <= 0) {
-                throw new \InvalidArgumentException('invalid Bridge timeout');
+                throw new InvalidArgumentException('invalid Bridge timeout');
             }
             $deadline = $started + $timeout;
             if (($request['version'] ?? null) !== RuntimeInstance::PROTOCOL_VERSION
@@ -46,7 +48,7 @@ class Bridge extends AbstractUnixProcess
                 $reply = Reply::failure('invalid Bridge request');
             } else {
                 try { $reply = $this->service->dispatch($request['action'], $request['arguments']); }
-                catch (\Throwable $error) { $reply = Reply::failure($error->getMessage()); }
+                catch (Throwable $error) { $reply = Reply::failure($error->getMessage()); }
             }
             Protocol::send($client, ['code' => $reply->code, 'message' => $reply->message,
                 'data' => $reply->data, 'runId' => $this->instance->runId], $deadline, $this->maxPacketSize);
@@ -54,5 +56,5 @@ class Bridge extends AbstractUnixProcess
         } finally { $client->close(); }
     }
 
-    protected function onException(\Throwable $error): void { Trigger::getInstance()->throwable($error); }
+    protected function onException(Throwable $error): void { Trigger::getInstance()->throwable($error); }
 }

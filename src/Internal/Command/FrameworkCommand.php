@@ -10,6 +10,8 @@ use EasySwoole\Command\Definition\CommandDefinition;
 use EasySwoole\Command\Exception\InputException;
 use EasySwoole\Command\Input\Input;
 use EasySwoole\Command\Result\CommandResult;
+use InvalidArgumentException;
+use LogicException;
 
 /** 主框架命令统一持有操作处理器，帮助只读取静态定义，不初始化业务依赖。 */
 abstract class FrameworkCommand implements CommandInterface
@@ -26,7 +28,7 @@ abstract class FrameworkCommand implements CommandInterface
         foreach ($handlers as $name => $handler) {
             $expected = $known[$name] ?? null;
             if ($expected === null || !$handler instanceof $expected) {
-                throw new \InvalidArgumentException('invalid action handler: ' . $name);
+                throw new InvalidArgumentException('invalid action handler: ' . $name);
             }
         }
     }
@@ -36,7 +38,7 @@ abstract class FrameworkCommand implements CommandInterface
         $definition = CommandDefinition::create(static::NAME)->description(static::DESCRIPTION);
         foreach (static::ACTIONS as $name => $class) {
             $action = $class::createDefinition();
-            if ($action->name !== $name) { throw new \LogicException('action definition does not match handler key: ' . $name); }
+            if ($action->name !== $name) { throw new LogicException('action definition does not match handler key: ' . $name); }
             $definition->action($action);
         }
         if (static::STANDALONE !== null) {

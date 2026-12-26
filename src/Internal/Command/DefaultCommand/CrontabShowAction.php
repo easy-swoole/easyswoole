@@ -5,11 +5,12 @@ declare(strict_types=1);
 namespace EasySwoole\EasySwoole\Internal\Command\DefaultCommand;
 
 use EasySwoole\Command\Definition\ActionDefinition;
-use EasySwoole\Command\Result\CommandResult;
 use EasySwoole\Command\Definition\Option;
 use EasySwoole\Command\Input\Input;
+use EasySwoole\Command\Result\CommandResult;
 use EasySwoole\EasySwoole\Internal\Command\FrameworkAction;
 use EasySwoole\EasySwoole\Internal\Command\Utility;
+use UnexpectedValueException;
 
 class CrontabShowAction extends FrameworkAction
 {
@@ -25,7 +26,7 @@ class CrontabShowAction extends FrameworkAction
     {
         $reply = $this->runtime->call('crontabInfo');
         if (!$reply->isSuccess()) { return CommandResult::failure($reply->message); }
-        if (!is_array($reply->data)) { throw new \UnexpectedValueException('invalid crontab task list returned by Bridge'); }
+        if (!is_array($reply->data)) { throw new UnexpectedValueException('invalid crontab task list returned by Bridge'); }
         return CommandResult::success($this->formatTaskList($reply->data), $reply->data);
     }
 

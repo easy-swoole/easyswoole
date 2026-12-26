@@ -5,11 +5,12 @@ declare(strict_types=1);
 namespace EasySwoole\EasySwoole\Internal\Command\DefaultCommand;
 
 use EasySwoole\Command\Definition\ActionDefinition;
-use EasySwoole\Command\Result\CommandResult;
 use EasySwoole\Command\Definition\Option;
 use EasySwoole\Command\Input\Input;
+use EasySwoole\Command\Result\CommandResult;
 use EasySwoole\EasySwoole\Internal\Command\FrameworkAction;
 use EasySwoole\EasySwoole\Internal\Command\Utility;
+use UnexpectedValueException;
 
 class ServerStatusAction extends FrameworkAction
 {
@@ -29,7 +30,7 @@ class ServerStatusAction extends FrameworkAction
         }
         $data = $reply->data;
         if (!is_array($data) || !isset($data['env'], $data['runtime']) || !is_array($data['env']) || !is_array($data['runtime'])) {
-            throw new \UnexpectedValueException('invalid server status returned by Bridge');
+            throw new UnexpectedValueException('invalid server status returned by Bridge');
         }
         $lines = ['Server status'];
         foreach (['Environment' => 'env', 'Runtime' => 'runtime'] as $title => $section) {

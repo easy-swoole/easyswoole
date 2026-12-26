@@ -7,6 +7,7 @@ namespace EasySwoole\EasySwoole\Internal\Command;
 use EasySwoole\Command\Console\Console;
 use EasySwoole\Command\Console\Selection\Choice;
 use EasySwoole\Command\Result\CommandResult;
+use UnexpectedValueException;
 
 /** CLI 只选择与展示，信号由运行侧核对身份后发送。 */
 class ProcessControlService
@@ -21,12 +22,12 @@ class ProcessControlService
     {
         $reply = $this->runtime->call('processInfo');
         if (!$reply->isSuccess()) { $result->exitCode = 1; $result->message = $reply->message; return null; }
-        if (!is_array($reply->data)) { throw new \UnexpectedValueException('invalid process list returned by Bridge'); }
+        if (!is_array($reply->data)) { throw new UnexpectedValueException('invalid process list returned by Bridge'); }
         foreach ($reply->data as $row) {
             if (!is_array($row) || !is_string($row['processId'] ?? null)
                 || !is_int($row['pid'] ?? null) || $row['pid'] <= 0 || !is_int($row['generation'] ?? null)
                 || !is_string($row['processName'] ?? null) || !is_string($row['processGroup'] ?? null)) {
-                throw new \UnexpectedValueException('invalid process list returned by Bridge');
+                throw new UnexpectedValueException('invalid process list returned by Bridge');
             }
         }
         $this->runId = $reply->runId;

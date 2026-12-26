@@ -6,6 +6,7 @@ namespace EasySwoole\EasySwoole\Test\Unit;
 
 use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 use EasySwoole\EasySwoole\Test\Support\FilesystemTestCase;
+use RuntimeException;
 
 final class RuntimeInstanceTest extends FilesystemTestCase
 {
@@ -17,7 +18,7 @@ final class RuntimeInstanceTest extends FilesystemTestCase
         try {
             $second->acquire();
             self::fail('duplicate instance must be rejected');
-        } catch (\RuntimeException $error) {
+        } catch (RuntimeException $error) {
             self::assertStringContainsString('already running', $error->getMessage());
         }
         $first->release();

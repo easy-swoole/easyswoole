@@ -8,6 +8,7 @@ use EasySwoole\EasySwoole\AbstractInterface\Log\LogLevelEnum;
 use EasySwoole\EasySwoole\AbstractInterface\Log\TriggerInterface;
 use EasySwoole\EasySwoole\AbstractInterface\Log\TriggerLocation;
 use EasySwoole\EasySwoole\Logger;
+use Throwable;
 
 
 class DefaultTrigger implements TriggerInterface
@@ -26,7 +27,7 @@ class DefaultTrigger implements TriggerInterface
         Logger::getInstance()->log("{$msg} at file:{$location->getFile()} line:{$location->getLine()}", $this->errorMapLogLevel($errorCode), 'trigger');
     }
 
-    public function throwable(\Throwable $throwable,string|null $category = null)
+    public function throwable(Throwable $throwable,string|null $category = null)
     {
         if(empty($category)){
             $category = 'trigger';

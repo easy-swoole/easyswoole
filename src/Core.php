@@ -10,21 +10,28 @@ namespace EasySwoole\EasySwoole;
 
 
 use EasySwoole\Component\Container\Di;
-use EasySwoole\EasySwoole\Ability\ProcessRegistry;
-use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
-use EasySwoole\Process\ProcessReporter;
 use EasySwoole\Component\Singleton;
+use EasySwoole\EasySwoole\Ability\Crontab;
+use EasySwoole\EasySwoole\Ability\ProcessRegistry;
+use EasySwoole\EasySwoole\Ability\TaskManager;
 use EasySwoole\EasySwoole\AbstractInterface\Log\LoggerInterface;
 use EasySwoole\EasySwoole\AbstractInterface\Log\TriggerLocation;
+use EasySwoole\EasySwoole\Internal\Bridge\BaseService;
 use EasySwoole\EasySwoole\Internal\Bridge\Bridge;
-use EasySwoole\EasySwoole\Ability\Crontab;
 use EasySwoole\EasySwoole\Internal\Http\Dispatcher;
+use EasySwoole\EasySwoole\Internal\Http\RequestHandler;
 use EasySwoole\EasySwoole\Runtime\EventRegister;
-use EasySwoole\EasySwoole\Ability\TaskManager;
+use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 use EasySwoole\EasySwoole\Utility\DefaultLogger;
 use EasySwoole\EasySwoole\Utility\DefaultTrigger;
+use EasySwoole\Process\ProcessReporter;
+use InvalidArgumentException;
+use Phar;
+use RuntimeException;
+use Swoole\Coroutine;
 use Swoole\Server;
 use Swoole\Timer;
+use Throwable;
 
 ////////////////////////////////////////////////////////////////////
 //                          _ooOoo_                               //
@@ -59,9 +66,9 @@ class Core
     function __construct()
     {
         defined('SWOOLE_VERSION') or define('SWOOLE_VERSION', intval(phpversion('swoole')));
-        defined('IN_PHAR') or define('IN_PHAR', boolval(\Phar::running(false)));
+        defined('IN_PHAR') or define('IN_PHAR', boolval(Phar::running(false)));
         defined('RUNNING_ROOT') or define('RUNNING_ROOT', realpath(getcwd()));
-        defined('EASYSWOOLE_ROOT') or define('EASYSWOOLE_ROOT', IN_PHAR ? \Phar::running() : realpath(getcwd()));
+        defined('EASYSWOOLE_ROOT') or define('EASYSWOOLE_ROOT', IN_PHAR ? Phar::running() : realpath(getcwd()));
         defined('EASYSWOOLE_SERVER') or define('EASYSWOOLE_SERVER', 1);
         defined('EASYSWOOLE_WEB_SERVER') or define('EASYSWOOLE_WEB_SERVER', 2);
         defined('EASYSWOOLE_WEB_SOCKET_SERVER') or define('EASYSWOOLE_WEB_SOCKET_SERVER', 3);
@@ -70,7 +77,7 @@ class Core
         if (!file_exists($eventFile)) {
             $eventFile = EASYSWOOLE_ROOT . '/EasySwooleEvent.php';
             if(!file_exists($eventFile)){
-                throw new \RuntimeException("EasySwooleEvent.php file miss, check again or run php easyswoole.php install again");
+                throw new RuntimeException("EasySwooleEvent.php file miss, check again or run php easyswoole.php install again");
             }
         }
         require_once $eventFile;
@@ -107,7 +114,7 @@ class Core
     {
         $conf = Config::getInstance()->getConf('MAIN_SERVER');
         if (array_key_exists('task_worker_num', $conf['SETTING'])) {
-            throw new \InvalidArgumentException(
+            throw new InvalidArgumentException(
                 'MAIN_SERVER.SETTING.task_worker_num is not supported. '
                 . 'use MAIN_SERVER.TASK.workerNum to configure EasySwoole task processes instead.'
             );
@@ -122,7 +129,7 @@ class Core
             $this->registerDefaultCallBack($conf['SERVER_TYPE']);
             EasySwooleEvent::mainServerCreate(ServerManager::getInstance()->getEventRegister());
             $this->extraHandler();
-        } catch (\Throwable $error) {
+        } catch (Throwable $error) {
             $this->runtimeInstance->release();
             throw $error;
         }
@@ -150,7 +157,7 @@ class Core
             $tempDir = rtrim($tempDir, '/');
         }
         if (!is_dir($tempDir)) {
-            if (!mkdir($tempDir, 0777, true) && !is_dir($tempDir)) { throw new \RuntimeException('cannot create temporary directory'); }
+            if (!mkdir($tempDir, 0777, true) && !is_dir($tempDir)) { throw new RuntimeException('cannot create temporary directory'); }
         }
         defined('EASYSWOOLE_TEMP_DIR') or define('EASYSWOOLE_TEMP_DIR', $tempDir);
 
@@ -162,7 +169,7 @@ class Core
             $logDir = rtrim($logDir, '/');
         }
         if (!is_dir($logDir)) {
-            if (!mkdir($logDir, 0777, true) && !is_dir($logDir)) { throw new \RuntimeException('cannot create log directory'); }
+            if (!mkdir($logDir, 0777, true) && !is_dir($logDir)) { throw new RuntimeException('cannot create log directory'); }
         }
         defined('EASYSWOOLE_LOG_DIR') or define('EASYSWOOLE_LOG_DIR', $logDir);
 
@@ -285,7 +292,7 @@ class Core
             $request = static function ($nativeRequest, $nativeResponse) use (&$handler): void {
                 if ($handler === null) {
                     $di = Di::getInstance();
-                    $handler = new \EasySwoole\EasySwoole\Internal\Http\RequestHandler(
+                    $handler = new RequestHandler(
                         Dispatcher::getInstance(), $di->get(SysConst::HTTP_GLOBAL_ON_REQUEST),
                         $di->get(SysConst::HTTP_GLOBAL_AFTER_REQUEST), $di->get(SysConst::HTTP_EXCEPTION_HANDLER),
                     );
@@ -297,8 +304,8 @@ class Core
                 // 用户 set(request) 接管后，不初始化已不再使用的默认 Dispatcher。
                 if (!in_array($request, $register->get(EventRegister::onRequest) ?? [], true)) { return; }
                 $dispatcher = Dispatcher::getInstance();
-                if (\Swoole\Coroutine::getCid() >= 0) { $dispatcher->initialize(); }
-                else { \Swoole\Coroutine::create($dispatcher->initialize(...)); }
+                if (Coroutine::getCid() >= 0) { $dispatcher->initialize(); }
+                else { Coroutine::create($dispatcher->initialize(...)); }
             });
         }
     }
@@ -309,7 +316,7 @@ class Core
         if (!file_exists($file)) {
             $file = EASYSWOOLE_ROOT . "/{$this->runMode}.php";
             if(!file_exists($file)){
-                throw new \RuntimeException("can not load config file {$this->runMode}.php");
+                throw new RuntimeException("can not load config file {$this->runMode}.php");
             }
         }
         Config::getInstance()->loadFile($file);
@@ -323,7 +330,7 @@ class Core
         $task->attachRegistry($registry);
         $crontab->attachRegistry($registry);
         $this->bridge = new Bridge($this->runtimeInstance,
-            new \EasySwoole\EasySwoole\Internal\Bridge\BaseService($registry, ServerManager::getInstance()->getSwooleServer(), $task, $crontab));
+            new BaseService($registry, ServerManager::getInstance()->getSwooleServer(), $task, $crontab));
         $registry->addProcess($this->bridge);
         $registry->attachToServer(ServerManager::getInstance()->getSwooleServer());
     }

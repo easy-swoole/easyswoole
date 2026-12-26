@@ -5,8 +5,12 @@ declare(strict_types=1);
 namespace EasySwoole\EasySwoole\Internal\Http;
 
 use EasySwoole\EasySwoole\Trigger;
-use EasySwoole\Http\{Request, Response};
 use EasySwoole\Http\Message\Stream;
+use EasySwoole\Http\{Request, Response};
+use RuntimeException;
+use Swoole\Http\Request as SwooleRequest;
+use Swoole\Http\Response as SwooleResponse;
+use Throwable;
 
 /** 一次请求只安排一次最终提交，用户钩子的顺序保持不变。 */
 final class RequestHandler
@@ -18,7 +22,7 @@ final class RequestHandler
         private readonly mixed $exceptionHandler = null,
     ) {}
 
-    public function __invoke(\Swoole\Http\Request $nativeRequest, \Swoole\Http\Response $nativeResponse): void
+    public function __invoke(SwooleRequest $nativeRequest, SwooleResponse $nativeResponse): void
     {
         $request = new Request($nativeRequest);
         $response = new Response($nativeResponse);
@@ -27,28 +31,28 @@ final class RequestHandler
             if ($this->onRequest === null || ($this->onRequest)($request, $response) !== false) {
                 $this->dispatcher->dispatch($request, $response);
             }
-        } catch (\Throwable $error) {
+        } catch (Throwable $error) {
             $commit = $this->handleException($error, $request, $response) && $commit;
         } finally {
             try {
                 if ($this->afterRequest !== null) { ($this->afterRequest)($request, $response); }
-            } catch (\Throwable $error) { $commit = $this->handleException($error, $request, $response) && $commit; }
+            } catch (Throwable $error) { $commit = $this->handleException($error, $request, $response) && $commit; }
             try {
                 if (!$commit) {
                     $nativeResponse->status(500);
                     $nativeResponse->end('Internal Server Error');
                 } elseif ($response->isEndResponse() < Response::STATUS_REAL_END && !$response->__response()) {
-                    Trigger::getInstance()->throwable(new \RuntimeException('HTTP response commit failed'));
+                    Trigger::getInstance()->throwable(new RuntimeException('HTTP response commit failed'));
                 }
-            } catch (\Throwable $error) { Trigger::getInstance()->throwable($error); }
+            } catch (Throwable $error) { Trigger::getInstance()->throwable($error); }
         }
     }
 
-    private function handleException(\Throwable $error, Request $request, Response $response): bool
+    private function handleException(Throwable $error, Request $request, Response $response): bool
     {
         if ($this->exceptionHandler !== null) {
             try { ($this->exceptionHandler)($error, $request, $response); return true; }
-            catch (\Throwable $handlerError) { Trigger::getInstance()->throwable($handlerError); }
+            catch (Throwable $handlerError) { Trigger::getInstance()->throwable($handlerError); }
         }
         Trigger::getInstance()->throwable($error);
         if ($response->isEndResponse() !== Response::STATUS_NOT_END) { return true; }

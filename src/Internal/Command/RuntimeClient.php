@@ -6,9 +6,13 @@ namespace EasySwoole\EasySwoole\Internal\Command;
 
 use EasySwoole\EasySwoole\Internal\Bridge\{Protocol, Reply};
 use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
+use InvalidArgumentException;
+use RuntimeException;
 use Swoole\Coroutine;
 use Swoole\Coroutine\Scheduler;
 use Swoole\Coroutine\Socket;
+use Throwable;
+use UnexpectedValueException;
 
 class RuntimeClient
 {
@@ -17,7 +21,7 @@ class RuntimeClient
 
     public function call(string $action, array $arguments = [], float $timeout = 3): Reply
     {
-        if (!is_finite($timeout) || $timeout <= 0) { throw new \InvalidArgumentException('timeout must be positive'); }
+        if (!is_finite($timeout) || $timeout <= 0) { throw new InvalidArgumentException('timeout must be positive'); }
         $description = (new RuntimeInstance(RUNNING_ROOT, $this->mode))->read();
         return $this->run(static function () use ($action, $arguments, $timeout, $description): Reply {
             $socket = new Socket(AF_UNIX, SOCK_STREAM);
@@ -25,7 +29,7 @@ class RuntimeClient
             $sent = false;
             try {
                 if (!$socket->connect($description['socketPath'], 0, Protocol::remaining($deadline))) {
-                    throw new \RuntimeException('cannot connect to Bridge: ' . $socket->errMsg);
+                    throw new RuntimeException('cannot connect to Bridge: ' . $socket->errMsg);
                 }
                 $maxBytes = $description['maxPacketSize'] ?? Protocol::MAX_BYTES;
                 // 选择时的运行标识优先，不能把旧目标套用到新服务。
@@ -36,11 +40,11 @@ class RuntimeClient
                 $response = Protocol::receive($socket, $deadline, $maxBytes);
                 if (!in_array($response['code'] ?? null, ['ok', 'error', 'unknown'], true)
                     || !is_string($response['runId'] ?? null)) {
-                    throw new \UnexpectedValueException('invalid Bridge response');
+                    throw new UnexpectedValueException('invalid Bridge response');
                 }
                 return new Reply($response['code'], $response['message'] ?? null, $response['data'] ?? null, $response['runId']);
-            } catch (\Throwable $error) {
-                if ($sent) { throw new \RuntimeException('Bridge response unavailable; operation result is unknown: ' . $error->getMessage(), 0, $error); }
+            } catch (Throwable $error) {
+                if ($sent) { throw new RuntimeException('Bridge response unavailable; operation result is unknown: ' . $error->getMessage(), 0, $error); }
                 throw $error;
             } finally { $socket->close(); }
         });
@@ -52,9 +56,9 @@ class RuntimeClient
         $value = null; $error = null;
         $scheduler = new Scheduler();
         $scheduler->add(static function () use ($callback, &$value, &$error): void {
-            try { $value = $callback(); } catch (\Throwable $exception) { $error = $exception; }
+            try { $value = $callback(); } catch (Throwable $exception) { $error = $exception; }
         });
-        if (!$scheduler->start()) { throw new \RuntimeException('cannot start command coroutine scheduler'); }
+        if (!$scheduler->start()) { throw new RuntimeException('cannot start command coroutine scheduler'); }
         if ($error !== null) { throw $error; }
         return $value;
     }

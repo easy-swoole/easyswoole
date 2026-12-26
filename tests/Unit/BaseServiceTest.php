@@ -4,12 +4,16 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Test\Unit;
 
-use EasySwoole\EasySwoole\Internal\Bridge\BaseService;
+use EasySwoole\Crontab\JobInterface;
 use EasySwoole\EasySwoole\Ability\Crontab;
 use EasySwoole\EasySwoole\Ability\ProcessRegistry;
 use EasySwoole\EasySwoole\Ability\TaskManager;
+use EasySwoole\EasySwoole\Internal\Bridge\BaseService;
 use EasySwoole\EasySwoole\Test\Support\FrameworkTestCase;
+use EasySwoole\Task\Config;
 use PHPUnit\Framework\Attributes\{RunTestsInSeparateProcesses, PreserveGlobalState};
+use Swoole\Server;
+use Throwable;
 
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
@@ -19,7 +23,7 @@ final class BaseServiceTest extends FrameworkTestCase
     {
         $registry = new ProcessRegistry();
         $registry->registerCurrent('test.worker', 'test.worker', 'test');
-        $server = new \Swoole\Server('127.0.0.1', 0, SWOOLE_BASE);
+        $server = new Server('127.0.0.1', 0, SWOOLE_BASE);
         $service = new class($registry, $server, new TaskManager(), new Crontab()) extends BaseService {
             public array $signals = [];
             protected function signal(int $pid, int $signal): bool { $this->signals[] = [$pid, $signal]; return true; }
@@ -34,15 +38,15 @@ final class BaseServiceTest extends FrameworkTestCase
     public function testBatchCrontabActionsUsePublicMethodsAndKeepPerTargetResults(): void
     {
         $cron = new Crontab();
-        $job = new class implements \EasySwoole\Crontab\JobInterface {
+        $job = new class implements JobInterface {
             public function jobName(): string { return 'one'; }
             public function crontabRule(): string { return '* * * * *'; }
             public function run(): mixed { return null; }
-            public function onException(\Throwable $error): void {}
+            public function onException(Throwable $error): void {}
         };
         $cron->register($job);
         $cron->schedulerTable()->set('one', ['taskName' => 'one', 'taskRule' => '* * * * *']);
-        $service = new BaseService(new ProcessRegistry(), new \Swoole\Server('127.0.0.1', 0, SWOOLE_BASE), new TaskManager(), $cron);
+        $service = new BaseService(new ProcessRegistry(), new Server('127.0.0.1', 0, SWOOLE_BASE), new TaskManager(), $cron);
         $reply = $service->dispatch('stopCrontabRule', ['taskNames' => ['one', 'missing']]);
         self::assertFalse($reply->isSuccess());
         self::assertSame('ok', $reply->data['one']['code']);
@@ -57,7 +61,7 @@ final class BaseServiceTest extends FrameworkTestCase
         $registry = $this->createMock(ProcessRegistry::class);
         $registry->expects(self::exactly(3))->method('getProcessInfo')->with('easyswoole.bridge')
             ->willReturnOnConsecutiveCalls($target, $target, array_replace($target, ['generation' => 2]));
-        $service = new class($registry, new \Swoole\Server('127.0.0.1', 0, SWOOLE_BASE), new TaskManager(), new Crontab()) extends BaseService {
+        $service = new class($registry, new Server('127.0.0.1', 0, SWOOLE_BASE), new TaskManager(), new Crontab()) extends BaseService {
             public array $signals = [];
             protected function signal(int $pid, int $signal): bool { $this->signals[] = [$pid, $signal]; return true; }
         };
@@ -73,14 +77,14 @@ final class BaseServiceTest extends FrameworkTestCase
 
     public function testBatchReloadCannotInterruptAnOngoingRollingStep(): void
     {
-        $config = new \EasySwoole\Task\Config();
+        $config = new Config();
         $config->setServerName('test');
         $task = $this->createStub(TaskManager::class);
         $task->method('getConfig')->willReturn($config);
         $task->method('status')->willReturn([0 => ['pid' => 1001, 'accepting' => 1], 1 => ['pid' => 1002, 'accepting' => 1]]);
         $registry = $this->createStub(ProcessRegistry::class);
         $registry->method('getProcessInfo')->willReturn(['processId' => 'test.TaskWorker.0', 'pid' => 1001, 'generation' => 1]);
-        $service = new class($registry, new \Swoole\Server('127.0.0.1', 0, SWOOLE_BASE), $task, new Crontab()) extends BaseService {
+        $service = new class($registry, new Server('127.0.0.1', 0, SWOOLE_BASE), $task, new Crontab()) extends BaseService {
             public int $signals = 0;
             protected function signal(int $pid, int $signal): bool { $this->signals++; return true; }
         };

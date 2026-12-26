@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Test\Unit;
 
+use EasySwoole\EasySwoole\Ability\ProcessRegistry;
 use EasySwoole\EasySwoole\Config;
 use EasySwoole\EasySwoole\Core;
-use EasySwoole\EasySwoole\Ability\ProcessRegistry;
+use EasySwoole\EasySwoole\EasySwooleEvent;
+use EasySwoole\EasySwoole\Internal\Http\Dispatcher;
+use EasySwoole\EasySwoole\ServerManager;
 use EasySwoole\EasySwoole\Test\Support\FrameworkTestCase;
+use EasySwoole\Process\ProcessRegistry as ComponentProcessRegistry;
 use PHPUnit\Framework\Attributes\{RunTestsInSeparateProcesses, PreserveGlobalState};
 
 #[RunTestsInSeparateProcesses]
@@ -24,7 +28,7 @@ final class CoreTest extends FrameworkTestCase
     public function testFrameworkRegistryAndComponentRegistryAreSamePublicType(): void
     {
         self::assertSame(ProcessRegistry::getInstance(), ProcessRegistry::getInstance());
-        self::assertInstanceOf(\EasySwoole\Process\ProcessRegistry::class, ProcessRegistry::getInstance());
+        self::assertInstanceOf(ComponentProcessRegistry::class, ProcessRegistry::getInstance());
         self::assertSame([], ProcessRegistry::getInstance()->getProcessInfoList());
     }
     public function testApplicationCanReplaceAllFrameworkDefaultEvents(): void
@@ -49,11 +53,11 @@ final class CoreTest extends FrameworkTestCase
             'TASK' => ['workerNum' => 1],
         ]);
         $core->createServer();
-        $register = \EasySwoole\EasySwoole\ServerManager::getInstance()->getEventRegister();
-        foreach (\EasySwoole\EasySwoole\EasySwooleEvent::$callbacks as $event => $callback) {
+        $register = ServerManager::getInstance()->getEventRegister();
+        foreach (EasySwooleEvent::$callbacks as $event => $callback) {
             self::assertSame([$callback], $register->get($event), $event);
         }
-        self::assertFalse(class_exists(\EasySwoole\EasySwoole\Internal\Http\Dispatcher::class, false));
+        self::assertFalse(class_exists(Dispatcher::class, false));
     }
 
 }

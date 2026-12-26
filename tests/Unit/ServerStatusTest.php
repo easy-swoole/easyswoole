@@ -4,16 +4,18 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Test\Unit;
 
-use EasySwoole\EasySwoole\Internal\Bridge\Reply;
-use EasySwoole\Command\Result\CommandResult as Result;
 use EasySwoole\Command\Application;
 use EasySwoole\Command\Event\ExceptionEvent;
+use EasySwoole\Command\Result\CommandResult as Result;
 use EasySwoole\EasySwoole\Ability\CommandRunner;
-use EasySwoole\EasySwoole\Test\Support\RuntimeStub;
+use EasySwoole\EasySwoole\Internal\Bridge\Reply;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerCommand;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerStatusAction as Server;
+use EasySwoole\EasySwoole\Test\Support\RuntimeStub;
+use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 final class ServerStatusTest extends TestCase
 {
@@ -160,7 +162,7 @@ final class ServerStatusTest extends TestCase
 
     public function testRequestExceptionReachesCommandRunnerObserver(): void
     {
-        $error = new \RuntimeException('connection error', 0, new \LogicException('original cause'));
+        $error = new RuntimeException('connection error', 0, new LogicException('original cause'));
         $action = new Server(new RuntimeStub([$error]));
         $runner = new class extends CommandRunner {
             protected function initializeRuntime(?string $mode): void {}

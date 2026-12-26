@@ -11,9 +11,10 @@ namespace EasySwoole\EasySwoole;
 
 use EasySwoole\Component\Singleton;
 use EasySwoole\EasySwoole\Runtime\EventRegister;
-use Swoole\Server;
-use Swoole\WebSocket\Server as WebSocketServer;
 use Swoole\Http\Server as HttpServer;
+use Swoole\Server;
+use Swoole\Server\Port;
+use Swoole\WebSocket\Server as WebSocketServer;
 
 class ServerManager
 {
@@ -35,7 +36,7 @@ class ServerManager
     }
     /**
      * @param string $serverName
-     * @return null|Server|Server\Port|WebSocketServer|HttpServer
+     * @return null|Server|Port|WebSocketServer|HttpServer
      */
     function getSwooleServer(string|null $serverName = null)
     {

@@ -4,30 +4,34 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Test\Unit;
 
+use EasySwoole\Command\CommandRegistry;
+use EasySwoole\Command\Console\Console;
 use EasySwoole\Command\Console\Selection\Choice;
-use EasySwoole\Command\Definition\Argument;
-use EasySwoole\Command\Event\ExceptionEvent;
-use EasySwoole\Command\Validation\Rules;
-use EasySwoole\Command\Definition\CommandDefinition;
-use EasySwoole\Command\Definition\ActionDefinition;
+use EasySwoole\Command\Console\Terminal;
 use EasySwoole\Command\Contracts\CommandInterface;
 use EasySwoole\Command\Contracts\CommandProviderInterface;
-use EasySwoole\Command\CommandRegistry;
-use EasySwoole\Command\Result\CommandResult;
-use EasySwoole\Command\Console\Console;
-use EasySwoole\Command\Input\Input;
+use EasySwoole\Command\Definition\ActionDefinition;
+use EasySwoole\Command\Definition\Argument;
+use EasySwoole\Command\Definition\CommandDefinition;
 use EasySwoole\Command\Definition\Option;
-use EasySwoole\Command\Console\Terminal;
+use EasySwoole\Command\Event\ExceptionEvent;
+use EasySwoole\Command\Input\Input;
+use EasySwoole\Command\Result\CommandResult;
+use EasySwoole\Command\Validation\Rules;
 use EasySwoole\EasySwoole\Ability\CommandRunner;
 use EasySwoole\EasySwoole\Internal\Command\{RuntimeClient, ServerControlService};
+use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
+use stdClass;
+use Swoole\Coroutine;
 
 final class CommandIntegrationTest extends TestCase
 {
     public function testExternalComponentCanRegisterWithoutFrameworkInitialization(): void
     {
-        $dependency = new \stdClass();
+        $dependency = new stdClass();
         $runner = new class extends CommandRunner {
             public int $initializations = 0;
             protected function initializeRuntime(?string $mode): void { ++$this->initializations; }
@@ -51,7 +55,7 @@ final class CommandIntegrationTest extends TestCase
 
     public function testComponentValidationAndExceptionObservationBeforeRuntimeInitialization(): void
     {
-        $error = new \RuntimeException('component failure', 0, new \LogicException('original cause'));
+        $error = new RuntimeException('component failure', 0, new LogicException('original cause'));
         $runner = new class extends CommandRunner {
             public int $initializations = 0;
             protected function initializeRuntime(?string $mode): void { ++$this->initializations; }
@@ -62,7 +66,7 @@ final class CommandIntegrationTest extends TestCase
         $created = 0;
         $runner->registry()->register($definition, function () use (&$created): CommandInterface {
             ++$created;
-            throw new \LogicException('factory must not run');
+            throw new LogicException('factory must not run');
         });
         $events = [];
         $runner->onException(function (ExceptionEvent $event) use (&$events): void { $events[] = $event; });
@@ -166,11 +170,11 @@ final class CommandIntegrationTest extends TestCase
     public function testRuntimeClientUsesExistingCoroutineAndPropagatesErrors(): void
     {
         $client = new RuntimeClient();
-        $cid = $client->run(fn () => \Swoole\Coroutine::getCid());
+        $cid = $client->run(fn () => Coroutine::getCid());
         self::assertGreaterThanOrEqual(0, $cid);
-        self::assertTrue($client->run(fn () => $client->run(fn () => \Swoole\Coroutine::getCid()) === \Swoole\Coroutine::getCid()));
+        self::assertTrue($client->run(fn () => $client->run(fn () => Coroutine::getCid()) === Coroutine::getCid()));
         $this->expectExceptionMessage('callback failed');
-        $client->run(static fn () => throw new \RuntimeException('callback failed'));
+        $client->run(static fn () => throw new RuntimeException('callback failed'));
     }
 
     public function testServerControlRejectsMalformedPidsBeforeSignalling(): void
@@ -184,7 +188,7 @@ final class CommandIntegrationTest extends TestCase
             foreach (['0', '-1', '123oops', '999999999999999999999'] as $value) {
                 file_put_contents($file, $value);
                 try { $service->reload($file); self::fail('must reject malformed PID'); }
-                catch (\RuntimeException $error) { self::assertSame('invalid server PID file', $error->getMessage()); }
+                catch (RuntimeException $error) { self::assertSame('invalid server PID file', $error->getMessage()); }
             }
             self::assertSame([], $service->signals);
         } finally { unlink($file); }

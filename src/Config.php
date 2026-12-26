@@ -12,6 +12,9 @@ namespace EasySwoole\EasySwoole;
 use EasySwoole\Component\Singleton;
 use EasySwoole\Config\AbstractConfig;
 use EasySwoole\Config\SplArrayConfig;
+use FilesystemIterator;
+use RecursiveDirectoryIterator;
+use RecursiveIteratorIterator;
 
 class Config
 {
@@ -105,7 +108,7 @@ class Config
     {
         if(is_dir($dirPath)){
             $files = [];
-            $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dirPath, \FilesystemIterator::SKIP_DOTS));
+            $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dirPath, FilesystemIterator::SKIP_DOTS));
             foreach ($iterator as $file) { if ($file->isFile()) { $files[] = $file->getPathname(); } }
             sort($files, SORT_STRING);
             foreach ($files as $filePath){
