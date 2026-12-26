@@ -71,14 +71,14 @@ final class RuntimeIntegration
             $this->check($description['pidFile'] === $this->root . '/custom.pid', '自定义 PID 文件');
             $rows = $this->wait(function (): array|false {
                 $reply = $this->query('processInfo');
-                return $reply['code'] === 'ok' && count($reply['data']) === ($this->raw ? 7 : 9) ? $reply['data'] : false;
+                return $reply['code'] === 'ok' && count($reply['data']) === ($this->raw ? 6 : 7) ? $reply['data'] : false;
             }, 'all fixture processes');
-            $this->check(count($rows) === ($this->raw ? 7 : 9), '原生进程、Task、Crontab、Bridge 和自定义进程统一登记');
+            $this->check(count($rows) === ($this->raw ? 6 : 7), '业务 Worker、Task、Crontab、Bridge 和自定义进程统一登记');
+            $this->check(!isset($rows['easyswoole.master']) && !isset($rows['easyswoole.manager']), 'master 和 manager 不进入框架进程登记');
             $this->wait(fn () => $this->http('/')[0] === 200, 'HTTP');
             if ($this->raw) {
                 $this->check($this->http('/')[1] === 'raw request', '原始 request 接管不加载 Router');
                 $this->check(is_file($this->root . '/replaced-manager-start'), 'mainServerCreate 可覆盖 ManagerStart 默认回调');
-                $this->check(!isset($rows['easyswoole.manager']), '用户覆盖 ManagerStart 后不再执行默认登记');
                 $this->check(is_file($this->root . '/replaced-worker-start'), 'createServer 后可覆盖 WorkerStart 默认回调');
                 $this->check(!isset($rows['easyswoole.worker.0']), '用户 set 完整替换框架默认监控');
             } elseif ($this->daemon) {
@@ -129,6 +129,8 @@ final class RuntimeIntegration
     private function exerciseManagement(array $description): void
     {
         $before = substr_count(file_get_contents($this->root . '/events'), "initialize\n");
+        $masterSelection = $this->command(['process', 'kill', '--pid=' . $description['masterPid']]);
+        $this->check($masterSelection['code'] === 0 && str_contains($masterSelection['output'], 'No processes matched'), 'process kill 不匹配 master');
         foreach ([['server', 'status'], ['process', 'show'], ['task', 'show'], ['crontab', 'show'], ['http', 'check'], ['http', 'check', '--path=App/HttpController']] as $tokens) {
             $result = $this->command($tokens);
             $this->check($result['code'] === 0, implode(' ', $tokens));

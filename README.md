@@ -174,7 +174,7 @@ php easyswoole.php crontab show
 php easyswoole.php crontab stop --taskName=demo
 ```
 
-各层级使用 --help 查看参数。运行管理通过本机内置 Bridge 访问已启动的实例，不重复执行应用 initialize。进程列表包含原生进程和组件进程，心跳延迟用于观察事件循环被同步代码阻塞的情况；没有采样能力的进程显示未知。Task 业务投递直接使用 Task 组件。
+各层级使用 --help 查看参数。运行管理通过本机内置 Bridge 访问已启动的实例，不重复执行应用 initialize。进程列表包含业务 Worker、Task、Crontab、Bridge 和自定义进程；master、manager 由 Swoole 管理，不接入框架进程登记和 process show/kill。心跳延迟用于观察事件循环被同步代码阻塞的情况。Task 业务投递直接使用 Task 组件。
 
 内部管理入口在启动或重启期间允许暂不可用，收到错误后可稍后再次查询。变更请求发送后若未收到回复，结果标记为未知，不自动重试。server stop/reload 按运行描述记录的实际 PID 文件控制服务，Bridge 不可用时仍可使用。server reload 只重载原生 Worker；Task、Crontab 使用各自的 reload 命令。
 

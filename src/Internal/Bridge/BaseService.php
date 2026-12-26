@@ -60,13 +60,8 @@ class BaseService
                 $failed = true;
                 continue;
             }
-            if ($current['processId'] === 'easyswoole.manager') {
-                $results[] = $current + ['code' => 'error', 'message' => 'use server stop/reload to manage the manager process'];
-                $failed = true;
-                continue;
-            }
             $deferred = false;
-            if (in_array($current['processId'], ['easyswoole.master', 'easyswoole.bridge'], true)) {
+            if ($current['processId'] === 'easyswoole.bridge') {
                 $deferred = true;
                 $sent = true;
             } else {
@@ -79,7 +74,7 @@ class BaseService
         return new Reply($failed ? 'error' : 'ok', $failed ? 'some processes could not be signalled' : 'signals sent', $results);
     }
 
-    /** 应答完整写入后才终止 Bridge 自身或 master，避免依赖任意定时延迟。 */
+    /** 应答完整写入后才终止 Bridge 自身，避免依赖任意定时延迟。 */
     public function afterReply(Reply $reply): void
     {
         foreach (is_array($reply->data) ? $reply->data : [] as $row) {

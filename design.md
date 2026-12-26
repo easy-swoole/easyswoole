@@ -124,8 +124,8 @@ Composer 代理继续引入框架包内的 `bin/easyswoole.php`。自动加载�
 | `getInstance()` | 主框架在父进程准备并共享同一实例，业务在既有事件中获取 |
 | `addProcess(AbstractProcess $process)` | 父进程在最终挂载前登记已构造的自定义进程定义 |
 | `getProcess()/getProcessList()` | 读取已登记的自定义进程对象，包括组件进程，不是运行状态列表 |
-| `registerCurrent()` | 原生进程在自身启动回调登记当前 PID，返回 ProcessReporter |
-| `getProcessInfo()/getProcessInfoList()` | 读取共享运行记录，覆盖原生与自定义进程，供运行侧状态查询 |
+| `registerCurrent()` | 框架在原生 Worker 的启动回调登记当前 PID，返回 ProcessReporter |
+| `getProcessInfo()/getProcessInfoList()` | 读取业务 Worker、Task、Crontab、Bridge 和自定义进程的共享运行记录，供运行侧状态查询 |
 | `attachToServer()` | Core 最终调用一次，关闭自定义定义登记并挂载；原生 registerCurrent 仍可使用 |
 
 业务仍在 `EasySwooleEvent::initialize()` 或 `mainServerCreate()` 中调用 `ProcessRegistry::getInstance()->addProcess($process)`。Task、Crontab 和 Bridge 由框架登记，项目无需再手动挂载它们。不能在 worker 中首次创建另一份 Registry 代替父进程共享实例；框架也不把 Server 挂载的子进程交给独立 ProcessSupervisor 再次监管。
@@ -166,9 +166,9 @@ $server->start();
 6. 内部 `extraHandler()` 将 Task、Crontab 和 Bridge 登记到同一 Registry，最后调用一次 `attachToServer()`。本次 `runId` 在 fork 前准备，组件运行状态按各自既有生命周期建立。
 7. `Core::start()` 命名当前进程，交给 ServerManager 绑定既有主/附属监听事件并启动。在 master 的既有启动和退出阶段发布、清理运行描述，子进程重启不清理该描述；不新增用户生命周期方法。
 
-原生进程在自身启动回调中调用 `registerCurrent()`。注册器在最终挂载后冻结自定义进程定义，原生进程的运行时登记继续使用组件支持的入口。支持定时器的进程按 `ProcessReporter::HEARTBEAT_INTERVAL_MS` 采样，退出时停止自身定时器并调用 `shutdown()`。当前间隔为 100ms，框架使用同一采样口径。
+原生 Worker 在自身启动回调中调用 `registerCurrent()`。注册器在最终挂载后冻结自定义进程定义，Worker 的运行时登记继续使用组件支持的入口。业务进程按 `ProcessReporter::HEARTBEAT_INTERVAL_MS` 采样，退出时停止自身定时器并调用 `shutdown()`。当前间隔为 100ms，框架使用同一采样口径。
 
-原生 worker 的 Reporter 在当前进程保存，并为 WorkerStop、WorkerExit 和 PHP 退出路径安排幂等收尾，只清理自身 Timer。master、manager 在各自既有启动回调登记，心跳能力按实际运行上下文验证，缺少采样时明确展示。业务接单状态继续通过组件接口读取。
+原生 worker 的 Reporter 和心跳 Timer ID 使用局部变量，由 WorkerStart、WorkerStop、WorkerExit 的闭包共享，每个 Worker 独立持有；这些运行状态不放入 Core 属性。WorkerStop、WorkerExit 和 PHP 退出路径安排幂等收尾，只清理自身 Timer。master、manager 由 Swoole 管理，不登记到 ProcessRegistry，不安装 Reporter、心跳或监控清理回调，也不出现在 process show/kill 中。master 的启动、退出回调只维护运行描述与实例占用，manager 的默认启动回调仅命名。服务整体停止与重载使用现有 server stop/reload。业务接单状态继续通过组件接口读取。
 
 默认 WorkerStart 在登记进程身份和首拍后，按列表顺序继续执行后续回调，以观测同步阻塞。用户 set 覆盖该事件后，以其自定义列表为准。事件最终绑定集中在现有绑定位置，避免依赖多次 server->on 的覆盖顺序。用户显式接管主 HTTP request 时保留其既有入口，跳过默认 Dispatcher 的装配和初始化；未接管时使用框架默认请求流程。是否启用默认入口以最终 EventRegister 列表为准，TCP/UDP/WebSocket 与附属监听事件保持原有用途。
 
@@ -314,15 +314,15 @@ Scheduler 进程重启继续使用本服务共享表中的暂停、动态规则�
 
 运行管理通道是内部管理入口，使用 Process 的 Unix Socket 进程，与其他自定义进程登记到同一个全局注册器。Bridge 启动、重启或服务退出期间允许暂不可连接，不承诺持续可用；客户端按本次调用结果返回。客户端、协议处理、服务进程和具体运行操作分别承担明确职责。
 
-请求携带动作名称和普通数据，使用长度头与 JSON 传输，动作通过固定映射分发。协议设置可配置的包大小上限，客户端和服务端检查完整读写。Unix Socket 位于运行临时目录，使用仅当前用户可访问的权限。连接、完整读写与结果等待按同一次时间预算执行。涉及通道自身退出或整个服务关闭的操作，需要安排应答与退出顺序。
+请求携带动作名称和普通数据，使用长度头与 JSON 传输，动作通过固定映射分发。协议设置可配置的包大小上限，客户端和服务端检查完整读写。Unix Socket 位于运行临时目录，使用仅当前用户可访问的权限。连接、完整读写与结果等待按同一次时间预算执行。涉及 Bridge 自身退出的操作，需要安排应答与退出顺序。
 
 客户端负责通信，服务进程复用 Process 的 Socket 生命周期，协议代码处理帧，运行方法处理明确的业务操作。以上是职责边界，不预设每项各建一个接口或独立类。旧的反射分发、外部 `Package` 和 `StatusEnum` 调用切换为固定动作映射和框架内部回复，不提供远程执行任意命令或方法的入口。
 
-初始操作包括服务状态、进程列表及实例终止、Task 状态及单步重启、Crontab 状态及任务操作。进程终止由运行侧按运行标识、ID、代次和 PID 重新核对；master、manager、普通 worker 和 Bridge 自身按角色处理。信号发送成功只表示操作已发出，等待退出或重新接单由相应流程确认。
+初始操作包括服务状态、进程列表及登记进程的实例终止、Task 状态及单步重启、Crontab 状态及任务操作。进程终止由运行侧按运行标识、ID、代次和 PID 重新核对；操作范围只包含业务 Worker、Task、Crontab、Bridge 和自定义进程。master、manager 不参与框架进程管理。信号发送成功只表示操作已发出，等待退出或重新接单由相应流程确认。
 
 业务拒绝通过回复表示，连接和协议错误由 RuntimeClient 报告。明确区分请求尚未发送、运行侧拒绝和发送后结果未知；发送后断连或超时不自动重试变更，尤其不能自动重复 `runJobNow`。回复只包含业务数据与消息，不包含 ANSI 颜色、表格或确认提示。
 
-`server start` 保持本地启动，`server stop/reload` 从运行描述读取实际 `pidFile`，复用既有本地控制服务，不强制依赖 Bridge 存活，也不为找 PID 文件执行 Core 初始化。描述或 PID 文件缺失就返回现有失败流程，不扫描目录或自动重建配置。远程变更超时后不自动切成本地信号重复执行。涉及 Bridge 自身或整个服务退出的请求先回复受理，再按退出顺序处理，不提前返回“已经退出”。
+`server start` 保持本地启动，`server stop/reload` 从运行描述读取实际 `pidFile`，复用既有本地控制服务，不强制依赖 Bridge 存活，也不为找 PID 文件执行 Core 初始化。描述或 PID 文件缺失就返回现有失败流程，不扫描目录或自动重建配置。远程变更超时后不自动切成本地信号重复执行。涉及 Bridge 自身退出的请求先回复受理，再按退出顺序处理，不提前返回“已经退出”。
 
 Crontab 操作按前文公开接口映射执行；组件内固定等待不等于 Bridge 总预算。超时保留结果未知状态，由调用方决定后续查询。需要改变组件等待能力时通过组件公开接口处理，不在框架绕过协议或重做一套调度。
 
@@ -480,7 +480,7 @@ ProcessControlService 保留列表、筛选和交互逻辑，由命令传入同�
 | PHAR 扫描 | 构建前检查和文档生成可用；当前包内扫描明确失败，不静默成功 |
 | 按需初始化 | 查询不调用应用 initialize；帮助可显示轻量注册的自定义命令；安装不依赖已生成的事件文件 |
 | 全局 Registry | 原有事件中登记自定义进程，组件共用父进程实例，只挂载一次；定义列表与运行记录查询区分正确 |
-| 原生监控 | Reporter 采用 100ms 口径，用户同步阻塞可见；只清理自己的心跳 Timer |
+| 原生监控 | 仅业务 Worker 接入 Reporter，采用 100ms 口径，用户同步阻塞可见；只清理自己的心跳 Timer；master、manager 不进入框架进程登记 |
 | 运行描述 | 自定义 TEMP_DIR 不影响定位；只有 master 发布和最终清理，Worker/Task/Crontab/Bridge 重启不删除；旧实例不删除新描述 |
 | 实例占用 | 同运行根和模式的并发启动只允许一个实例；占用锁与描述短锁分开，守护化及子进程退出不提前释放占用 |
 | 本地服务控制 | 不执行应用 initialize，Bridge 故障时仍可从描述中的实际 pidFile 处理自定义 PID 路径 |
@@ -509,6 +509,6 @@ ProcessControlService 保留列表、筛选和交互逻辑，由命令传入同�
 
 首版保留 Core 的公开启动链和用户事件，使用 Component 3.x、统一 ProcessRegistry、master 所有的运行描述，以及内置 Unix Socket Bridge。项目入口只 require Composer bin，统一启动实现在 `bin/easyswoole.php`；HTTP 请求边界集中在 `Http/RequestHandler.php`；不新增通用生命周期或运维操作中心。
 
-Bridge 仅用固定动作表分发。终止 Bridge 自身或 master 时，先完整写出受理回复，再复核代次并发出信号，不用任意定时延迟猜测回复何时完成。普通查询不等待组件就绪；Task 显式滚动重启仍按单 Worker 总预算等待退出与新实例接单。
+Bridge 仅用固定动作表分发。终止 Bridge 自身时，先完整写出受理回复，再复核代次并发出信号，不用任意定时延迟猜测回复何时完成。master、manager 由 Swoole 管理，框架仅保留服务定位与 server stop/reload。普通查询不等待组件就绪；Task 显式滚动重启仍按单 Worker 总预算等待退出与新实例接单。
 
-单元回归执行 `php vendor/bin/phpunit`。真实进程验收执行 `php tests/Integration/run.php`，测试临时项目内包含原生 Worker、自定义进程、两个 Task Worker 和 Crontab；CLI 在另一进程调用。脚本验证 HTTP 与声明文档、进程心跳、组件重启、Bridge 自身重启、实际 PID 路径、守护模式、原始 request 接管、mainServerCreate 事件覆盖及直接 ServerManager 启动，失败保留日志。本轮在 PHP 8.4.27、Swoole 6.2.4 上通过 162 个单元测试（738 个断言）和 70 项真实进程验收，Composer 清单与平台检查均通过。PHP 8.2 与 PHAR 打包运行仍需在相应环境补充验收，不以当前机器的测试替代这些部署检查。
+单元回归执行 `php vendor/bin/phpunit`。真实进程验收执行 `php tests/Integration/run.php`，测试临时项目内包含原生 Worker、自定义进程、两个 Task Worker 和 Crontab；CLI 在另一进程调用。脚本验证 HTTP 与声明文档、进程心跳、master/manager 不登记与进程操作范围、组件重启、Bridge 自身重启、实际 PID 路径、守护模式、原始 request 接管、mainServerCreate 事件覆盖及直接 ServerManager 启动，失败保留日志。本轮在 PHP 8.4.27、Swoole 6.2.4 上通过 162 个单元测试（738 个断言）和 73 项真实进程验收，Composer 清单与平台检查均通过。PHP 8.2 与 PHAR 打包运行仍需在相应环境补充验收，不以当前机器的测试替代这些部署检查。

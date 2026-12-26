@@ -111,7 +111,7 @@ Router 使用 `App\HttpController\Router`，路由未匹配时允许按控制器
 
 Task 3.0.2 与 Crontab 2.0.2 已统一提供 `attachRegistry(ProcessRegistry $registry)`，该步骤创建并登记各自的进程。独立使用时，由应用创建并传入注册器，选择 Server 挂载或独立监管。全局单例由主框架提供。
 
-原生 worker 在启动回调中使用同一个注册器登记，并在当前进程上报心跳。master 和 manager 登记可观测的身份及生命周期。进程列表与运行管理通道读取该注册器，按进程 ID、代次和 PID 核对操作目标。
+原生 worker 在启动回调中使用同一个注册器登记，并在当前进程上报心跳。master 和 manager 的运行管理交给 Swoole，不接入框架注册器、Reporter 或进程终止操作。master 的启动、退出回调仅维护服务运行描述，manager 的默认启动回调保留进程命名。进程列表与运行管理通道覆盖业务 Worker、Task、Crontab、Bridge 和自定义进程，按进程 ID、代次和 PID 核对操作目标；服务整体停止与重载仍使用 server stop/reload。
 
 组件的业务状态继续由组件自身管理，Task 的接单状态和 Crontab 的调度状态分别通过公开接口读取。主框架负责注册顺序、单次挂载和原生进程的生命周期接入。
 

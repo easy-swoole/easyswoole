@@ -55,8 +55,6 @@ class Core
     protected string $runMode = 'dev';
     private ?RuntimeInstance $runtimeInstance = null;
     private ?Bridge $bridge = null;
-    private ?ProcessReporter $nativeReporter = null;
-    private ?int $heartbeatTimer = null;
 
     function __construct()
     {
@@ -245,8 +243,7 @@ class Core
         $register = ServerManager::getInstance()->getEventRegister();
         $name = Config::getInstance()->getConf('SERVER_NAME');
         $group = $name . '.' . $this->runMode;
-        $register->add(EventRegister::onStart, function () use ($name, $group): void {
-            $this->reportNative('easyswoole.master', $name, $group . '.Master', false);
+        $register->add(EventRegister::onStart, function (): void {
             $this->runtimeInstance->publish([
                 'masterPid' => getmypid(),
                 'pidFile' => Config::getInstance()->getConf('MAIN_SERVER.SETTING.pid_file'),
@@ -254,25 +251,30 @@ class Core
                 'maxPacketSize' => $this->bridge->maxPacketSize,
             ]);
         });
-        $register->add(EventRegister::onManagerStart, function () use ($name, $group): void {
+        $register->add(EventRegister::onManagerStart, function () use ($name): void {
             $this->setProcessName($name . '.Manager');
-            $this->reportNative('easyswoole.manager', $name . '.Manager', $group . '.Manager', false);
         });
-        $register->add(EventRegister::onWorkerStart, function (Server $server, int $workerId) use ($group): void {
+        $reporter = null;
+        $heartbeatTimer = null;
+        $register->add(EventRegister::onWorkerStart, function (Server $server, int $workerId) use ($group, &$reporter, &$heartbeatTimer): void {
             $processName = $group . '.Worker.' . $workerId;
             $this->setProcessName($processName);
-            $this->reportNative('easyswoole.worker.' . $workerId, $processName, $group . '.Worker', true);
+            // 只采样业务 Worker，master 和 manager 的运行管理由 Swoole 负责。
+            $reporter = ProcessRegistry::getInstance()->registerCurrent(
+                'easyswoole.worker.' . $workerId, $processName, $group . '.Worker');
+            register_shutdown_function($reporter->shutdown(...));
+            $reporter->heartBeat();
+            $heartbeatTimer = Timer::tick(ProcessReporter::HEARTBEAT_INTERVAL_MS, $reporter->heartBeat(...));
         });
 
-        $stopReporter = function (): void {
-            if ($this->heartbeatTimer !== null) { Timer::clear($this->heartbeatTimer); $this->heartbeatTimer = null; }
-            $this->nativeReporter?->shutdown();
+        $stopReporter = static function () use (&$reporter, &$heartbeatTimer): void {
+            if ($heartbeatTimer !== null) { Timer::clear($heartbeatTimer); $heartbeatTimer = null; }
+            $reporter?->shutdown();
         };
-        foreach ([EventRegister::onWorkerStop, EventRegister::onWorkerExit, EventRegister::onManagerStop] as $event) {
+        foreach ([EventRegister::onWorkerStop, EventRegister::onWorkerExit] as $event) {
             $register->add($event, $stopReporter);
         }
-        $register->add(EventRegister::onShutdown, function () use ($stopReporter): void {
-            $stopReporter();
+        $register->add(EventRegister::onShutdown, function (): void {
             $this->runtimeInstance->cleanup();
             $this->runtimeInstance->release();
         });
@@ -298,17 +300,6 @@ class Core
                 if (\Swoole\Coroutine::getCid() >= 0) { $dispatcher->initialize(); }
                 else { \Swoole\Coroutine::create($dispatcher->initialize(...)); }
             });
-        }
-    }
-
-    private function reportNative(string $id, string $name, string $group, bool $heartbeat): void
-    {
-        $this->nativeReporter = ProcessRegistry::getInstance()->registerCurrent($id, $name, $group);
-        register_shutdown_function($this->nativeReporter->shutdown(...));
-        if ($heartbeat) {
-            $this->nativeReporter->heartBeat();
-            $this->heartbeatTimer = Timer::tick(ProcessReporter::HEARTBEAT_INTERVAL_MS,
-                fn () => $this->nativeReporter->heartBeat());
         }
     }
 
