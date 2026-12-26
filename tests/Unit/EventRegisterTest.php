@@ -4,8 +4,7 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Test\Unit;
 
-use EasySwoole\EasySwoole\Swoole\EventHelper;
-use EasySwoole\EasySwoole\Swoole\EventRegister;
+use EasySwoole\EasySwoole\Runtime\EventRegister;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -35,15 +34,15 @@ final class EventRegisterTest extends TestCase
         self::assertSame([], $register->all());
     }
 
-    public function testHelperReplacesOrAppendsInRegistrationOrder(): void
+    public function testSetReplacesAndAddAppendsInRegistrationOrder(): void
     {
         $register = new EventRegister();
         $first = static fn () => 'first';
         $second = static fn () => 'second';
-        EventHelper::register($register, EventRegister::onRequest, $first);
-        EventHelper::registerWithAdd($register, EventRegister::onRequest, $second);
+        $register->set(EventRegister::onRequest, $first);
+        $register->add(EventRegister::onRequest, $second);
         self::assertSame([$first, $second], $register->get(EventRegister::onRequest));
-        EventHelper::register($register, EventRegister::onRequest, $second);
+        $register->set(EventRegister::onRequest, $second);
         self::assertSame([$second], $register->get(EventRegister::onRequest));
     }
 }

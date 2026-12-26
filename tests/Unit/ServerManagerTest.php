@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace EasySwoole\EasySwoole\Test\Unit;
 
 use EasySwoole\EasySwoole\ServerManager;
-use EasySwoole\EasySwoole\Swoole\EventRegister;
+use EasySwoole\EasySwoole\Runtime\EventRegister;
 use PHPUnit\Framework\TestCase;
 
 final class ServerManagerTest extends TestCase

@@ -33,7 +33,7 @@
 ## 文档
 
 - [官方文档](http://www.easyswoole.com)
-- [文档源码](https://github.com/easy-swoole/doc-3.8)
+- [3.x 文档源码](https://github.com/easy-swoole/doc-3.8)
 
 ## ab 压力测试
 
@@ -42,16 +42,18 @@
 
 namespace App\HttpController;
 
-use EasySwoole\Http\AbstractInterface\Controller;
+use EasySwoole\HttpAnnotation\AnnotationController;
+use EasySwoole\HttpAnnotation\Attributes\Api;
 
 
 /**
  * 示例首页控制器。
  * @package App\HttpController
  */
-class Index extends Controller
+class Index extends AnnotationController
 {
-    public function index()
+    #[Api]
+    public function index(): void
     {
         $this->response()->write('Hello World');
     }
@@ -110,13 +112,82 @@ Transfer rate:          2265.40 [Kbytes/sec] received
 
 ## 快速开始
 ```
-composer require easyswoole/easyswoole=3.x
+composer require easyswoole/easyswoole:4.x-dev
 php vendor/bin/easyswoole.php install
 php easyswoole.php server start
 ```
 
 安装时会列出生成、更新、保留和跳过的文件。自动化安装可用 `php vendor/bin/easyswoole.php install --with-examples` 生成缺失的 HTTP 示例。终端中仍会询问是否覆盖已有文件，默认保留。
 
+
+## 4.x 开发分支
+
+运行要求为 PHP 8.2+、Swoole 6.2.0+；Composer 会检查其余扩展要求。当前分支使用独立发布的 Component 3.x、Process 1.x、Task 3.x、Crontab 2.x、HTTP 4.x 和 HTTP Annotation 5.x。
+
+项目入口只保留 `require __DIR__ . '/vendor/bin/easyswoole.php';`，统一执行框架包内的 `bin/easyswoole.php`，后续框架升级会直接使用新版启动实现。配置、事件、bootstrap 和示例文件由项目维护，安装时已有文件默认保留。
+
+### HTTP 示例与声明检查
+
+控制器固定采用 App\HttpController 命名空间，按项目 App/HttpController 目录约定自动加载。安装 HTTP 示例后，启动服务可访问欢迎页、/hello/world 和 /closure。示例公开接口使用 #[Api]，路由参数使用形参上的 #[Param]。
+
+```bash
+php easyswoole.php http check --path=App/HttpController
+php http-document.php
+```
+
+第一个命令检查指定目录中的控制器声明；第二个脚本先检查声明，再生成 http-document.html。省略 --path 时直接检查项目的 App/HttpController，检查不执行应用 initialize，不创建 Server 或挂载进程。PHAR 应在打包前检查声明和生成文档。
+
+事件回调直接使用 `EasySwoole\EasySwoole\Runtime\EventRegister`：框架默认回调在 mainServerCreate 前注册。用户通过 add() 追加，通过 set() 完整替换该事件的全部回调，包括框架默认行为。
+
+### 自定义命令注册
+
+在项目 bootstrap.php 中，通过公开的 CommandRunner 注册组件提供的 $provider：
+
+```php
+use EasySwoole\EasySwoole\Ability\CommandRunner;
+
+CommandRunner::getInstance()->addProvider($provider);
+```
+
+Provider 和命令继续使用独立 Command 组件已有的接口。
+
+### 进程与运行管理
+
+TaskManager、ProcessRegistry 和 Crontab 三个全局入口统一位于 `EasySwoole\EasySwoole\Ability`。
+
+自定义进程继承独立 Process 组件的 AbstractProcess，在既有的 initialize 或 mainServerCreate 事件中登记：
+
+```php
+use EasySwoole\EasySwoole\Ability\ProcessRegistry;
+
+ProcessRegistry::getInstance()->addProcess($process);
+```
+
+Task、Crontab 和 Bridge 由框架登记到同一注册器并统一挂载。TaskManager 和 Crontab 单例继续用于业务投递、配置及 Job 注册；无需再自行调用 attachToServer。
+
+```bash
+php easyswoole.php process show
+php easyswoole.php process kill --pid=12345
+php easyswoole.php task show
+php easyswoole.php task reload --rolling --timeout=10
+php easyswoole.php crontab show
+php easyswoole.php crontab stop --taskName=demo
+```
+
+各层级使用 --help 查看参数。运行管理通过本机内置 Bridge 访问已启动的实例，不重复执行应用 initialize。进程列表包含原生进程和组件进程，心跳延迟用于观察事件循环被同步代码阻塞的情况；没有采样能力的进程显示未知。Task 业务投递直接使用 Task 组件。
+
+内部管理入口在启动或重启期间允许暂不可用，收到错误后可稍后再次查询。变更请求发送后若未收到回复，结果标记为未知，不自动重试。server stop/reload 按运行描述记录的实际 PID 文件控制服务，Bridge 不可用时仍可使用。server reload 只重载原生 Worker；Task、Crontab 使用各自的 reload 命令。
+
+### 开发验证
+
+```bash
+composer validate --strict
+composer check-platform-reqs
+php vendor/bin/phpunit
+php tests/Integration/run.php
+```
+
+集成脚本会创建临时项目，以独立进程启动服务及 CLI，验证 HTTP、Task、Crontab、自定义进程、心跳、Bridge 重启、守护模式和原始 request 接管。成功后清理临时项目，失败时保留日志目录。
 
 ## 其他信息
 

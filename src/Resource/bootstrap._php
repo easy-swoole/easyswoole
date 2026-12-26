@@ -1,2 +1,4 @@
 <?php
-//全局bootstrap事件
+
+// 在这里定义常量、扩展自动加载或注册组件命令。
+// \EasySwoole\EasySwoole\Ability\CommandRunner::getInstance()->addProvider($provider);

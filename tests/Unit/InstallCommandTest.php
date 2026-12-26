@@ -6,7 +6,7 @@ namespace EasySwoole\EasySwoole\Test\Unit;
 
 use EasySwoole\Command\Application;
 use EasySwoole\Command\Console\Console;
-use EasySwoole\EasySwoole\Command\DefaultCommand\InstallAction;
+use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\InstallAction;
 use EasySwoole\EasySwoole\Test\Support\{FilesystemTestCase, TestConsole};
 use PHPUnit\Framework\Attributes\{PreserveGlobalState, RunTestsInSeparateProcesses};
 
@@ -27,7 +27,7 @@ final class InstallCommandTest extends FilesystemTestCase
             public function __construct(private ?int $composerStatus) {}
             protected function dumpAutoload(): ?int { return $this->composerStatus; }
         };
-        $app = new Application(); $app->addCommand(new \EasySwoole\EasySwoole\Command\DefaultCommand\InstallCommand(['' => $command])); return $app;
+        $app = new Application(); $app->addCommand(new \EasySwoole\EasySwoole\Internal\Command\DefaultCommand\InstallCommand(['' => $command])); return $app;
     }
 
     public function testNoninteractiveInstallCreatesRequiredResourcesAndPreservesExistingConfig(): void
@@ -45,7 +45,7 @@ final class InstallCommandTest extends FilesystemTestCase
         self::assertStringContainsString('Skipped: App/HttpController/Index.php', $result->message);
         self::assertStringContainsString('Kept: dev.php', $result->message);
         self::assertStringContainsString('install --with-examples', $result->message);
-        self::assertStringContainsString('CommandRunner::getInstance()->run', file_get_contents(RUNNING_ROOT . '/easyswoole.php'));
+        self::assertStringContainsString("require __DIR__ . '/vendor/bin/easyswoole.php';", file_get_contents(RUNNING_ROOT . '/easyswoole.php'));
         $composer = json_decode(file_get_contents(RUNNING_ROOT . '/composer.json'), true);
         self::assertSame('test/application', $composer['name']);
         self::assertSame('{"name":"test/bundled"}', file_get_contents($appManifest));
@@ -66,16 +66,18 @@ final class InstallCommandTest extends FilesystemTestCase
         self::assertFileExists(RUNNING_ROOT . '/App/HttpController/Router.php');
         self::assertStringContainsString('Kept: App/HttpController/Index.php', $result->message);
         self::assertStringContainsString('Created: App/HttpController/Router.php', $result->message);
+        self::assertFileExists(RUNNING_ROOT . '/http-document.php');
+        self::assertStringContainsString('php http-document.php', $result->message);
     }
 
     public function testInteractiveInstallUsesConsoleConfirmation(): void
     {
-        $fixture = (object)['interactive' => true, 'inputs' => ['y', 'n'], 'prompts' => []];
+        $fixture = (object)['interactive' => true, 'inputs' => ['y', 'n', 'n'], 'prompts' => []];
         $result = $this->application()->dispatch(['install'], new TestConsole($fixture));
         self::assertSame(0, $result->exitCode);
         self::assertFileExists(RUNNING_ROOT . '/App/HttpController/Index.php');
         self::assertFileDoesNotExist(RUNNING_ROOT . '/App/HttpController/Router.php');
-        self::assertCount(2, $fixture->prompts);
+        self::assertCount(3, $fixture->prompts);
     }
 
     public function testExplicitFalseSkipsExamplesInInteractiveTerminal(): void
@@ -104,7 +106,7 @@ final class InstallCommandTest extends FilesystemTestCase
         putenv('PATH=' . $this->directory . PATH_SEPARATOR . $path);
         try {
             $console = new TestConsole((object)['interactive' => false, 'inputs' => [], 'prompts' => []]);
-            $result = (new \EasySwoole\EasySwoole\Command\CommandRunner())->dispatch(['install'], $console);
+            $result = (new \EasySwoole\EasySwoole\Ability\CommandRunner())->dispatch(['install'], $console);
         } finally {
             putenv($path === false ? 'PATH' : 'PATH=' . $path);
         }

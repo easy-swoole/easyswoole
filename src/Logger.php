@@ -9,7 +9,7 @@
 namespace EasySwoole\EasySwoole;
 
 
-use EasySwoole\Component\Event;
+use EasySwoole\Component\Event\Event;
 use EasySwoole\Component\Singleton;
 use EasySwoole\EasySwoole\AbstractInterface\Log\LoggerInterface;
 use EasySwoole\EasySwoole\AbstractInterface\Log\LogLevelEnum;

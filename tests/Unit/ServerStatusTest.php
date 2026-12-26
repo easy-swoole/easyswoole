@@ -4,29 +4,23 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Test\Unit;
 
-use EasySwoole\Bridge\Package;
-use EasySwoole\Bridge\StatusEnum;
+use EasySwoole\EasySwoole\Internal\Bridge\Reply;
 use EasySwoole\Command\Result\CommandResult as Result;
 use EasySwoole\Command\Application;
 use EasySwoole\Command\Event\ExceptionEvent;
-use EasySwoole\EasySwoole\Command\CommandRunner;
-use EasySwoole\EasySwoole\Command\DefaultCommand\ServerCommand;
-use EasySwoole\EasySwoole\Command\DefaultCommand\ServerStatusAction as Server;
+use EasySwoole\EasySwoole\Ability\CommandRunner;
+use EasySwoole\EasySwoole\Test\Support\RuntimeStub;
+use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerCommand;
+use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerStatusAction as Server;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class ServerStatusTest extends TestCase
 {
-    private function execute(mixed $data, StatusEnum $status = StatusEnum::SUCCESS): Result
+    private function execute(mixed $data, string $status = 'ok'): Result
     {
-        $package = new Package();
-        $package->setStatus($status);
-        $package->setArgs($data);
-        $package->setMsg('Bridge unavailable');
-        $command = new class($package) extends Server {
-            public function __construct(private Package $package) { parent::__construct(); }
-            protected function requestServerStatus(): Package { return $this->package; }
-        };
+        $package = new Reply($status, 'Bridge unavailable', $data);
+        $command = new Server(new RuntimeStub([$package]));
         $app = new Application();
         $app->addCommand(new ServerCommand(['status' => $command]));
         return $app->dispatch(['server', 'status']);
@@ -143,7 +137,7 @@ final class ServerStatusTest extends TestCase
 
     public function testBridgeFailureSetsCommandFailure(): void
     {
-        $result = $this->execute(null, StatusEnum::CONNECT_ERROR);
+        $result = $this->execute(null, 'error');
         self::assertSame(1, $result->exitCode);
         self::assertSame('Bridge unavailable', $result->message);
     }
@@ -167,10 +161,7 @@ final class ServerStatusTest extends TestCase
     public function testRequestExceptionReachesCommandRunnerObserver(): void
     {
         $error = new \RuntimeException('connection error', 0, new \LogicException('original cause'));
-        $action = new class($error) extends Server {
-            public function __construct(private \Throwable $error) {}
-            protected function requestServerStatus(): Package { throw $this->error; }
-        };
+        $action = new Server(new RuntimeStub([$error]));
         $runner = new class extends CommandRunner {
             protected function initializeRuntime(?string $mode): void {}
         };

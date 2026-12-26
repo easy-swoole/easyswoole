@@ -4,7 +4,7 @@
 namespace EasySwoole\EasySwoole\AbstractInterface;
 
 
-use EasySwoole\EasySwoole\Swoole\EventRegister;
+use EasySwoole\EasySwoole\Runtime\EventRegister;
 
 interface Event
 {

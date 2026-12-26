@@ -17,18 +17,18 @@
         }
     ],
     "require": {
-        "php": "^8.1",
-        "ext-swoole": ">=5.1",
+        "php": "^8.2",
+        "ext-swoole": ">=6.2.0",
         "ext-json": "*",
-        "easyswoole/component": "^2.4",
-        "easyswoole/spl": "^2.1",
-        "easyswoole/http-annotation": "^4.0",
+        "easyswoole/component": "^3.0",
+        "easyswoole/spl": "^2.2.1",
+        "easyswoole/http-annotation": "^5.0",
         "easyswoole/config": "^1.1",
-        "easyswoole/socket": "^1.3",
-        "easyswoole/task": "^2.1",
+        "easyswoole/task": "^3.0.2",
         "easyswoole/command": "^3.0",
-        "easyswoole/bridge": "^2.1",
-        "easyswoole/crontab": "^1.3"
+        "easyswoole/crontab": "^2.0.2",
+        "easyswoole/http": "^4.0",
+        "easyswoole/process": "^1.0.3"
     },
     "autoload": {
         "psr-4": {
@@ -44,7 +44,7 @@
     },
     "require-dev": {
         "easyswoole/swoole-ide-helper": "^1.2",
-        "phpunit/phpunit": "^13.4"
+        "phpunit/phpunit": "^11.5 || ^12.5 || ^13.4"
     },
     "bin": [
         "bin/easyswoole.php"

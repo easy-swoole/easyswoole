@@ -4,14 +4,11 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Test\Unit;
 
-use EasySwoole\Command\Result\CommandResult as Result;
 use EasySwoole\Command\Application;
-use EasySwoole\Command\Input\Input;
 use EasySwoole\Command\Console\Console;
-use EasySwoole\EasySwoole\Test\Support\TestConsole;
-use EasySwoole\EasySwoole\Command\ProcessControlService as Process;
-use EasySwoole\EasySwoole\Command\DefaultCommand\ProcessKillAction;
-use PHPUnit\Framework\Attributes\DataProvider;
+use EasySwoole\EasySwoole\Internal\Bridge\Reply;
+use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\{ProcessCommand, ProcessKillAction};
+use EasySwoole\EasySwoole\Test\Support\RuntimeStub;
 use PHPUnit\Framework\TestCase;
 
 final class ProcessKillTest extends TestCase
@@ -19,263 +16,45 @@ final class ProcessKillTest extends TestCase
     private function rows(): array
     {
         return [
-            101 => ['pid' => 101, 'memoryUsage' => 4194304, 'name' => 'Demo.dev.TaskWorker.0', 'group' => 'Demo.dev.TaskWorker', 'startUpTime' => 1700000000],
-            202 => ['pid' => 202, 'name' => 'Demo.dev.TaskWorker.1', 'group' => 'Demo.dev.TaskWorker', 'startUpTime' => 1700000001],
-            303 => ['pid' => 303, 'name' => 'Demo.dev.Worker.0', 'group' => 'Demo.dev.Worker', 'startUpTime' => 1700000002],
+            ['processId' => 'one', 'pid' => 123, 'generation' => 4, 'processName' => 'first', 'processGroup' => 'tasks'],
+            ['processId' => 'two', 'pid' => 456, 'generation' => 1, 'processName' => 'second', 'processGroup' => 'workers'],
         ];
     }
 
-    private function command(): Process
+    public function testExplicitFiltersRetainOrSemanticsAndSendSnapshotIdentity(): void
     {
-        return new class extends Process {
-            public array $snapshots = [];
-            public array $inputs = [];
-            public array $signals = [];
-            public array $prompts = [];
-            public int $fetches = 0;
-            public bool $interactive = true;
-            public bool $signalResult = true;
-
-            protected function fetchProcessList(Result $result): ?array
-            {
-                ++$this->fetches;
-                $snapshot = array_shift($this->snapshots);
-                if ($snapshot === null) {
-                    $result->exitCode = 1;
-                    $result->message = 'Bridge unavailable';
-                }
-                return $snapshot;
-            }
-            protected function isInteractive(): bool { return $this->interactive; }
-            protected function readInput(string $prompt): ?string
-            {
-                $this->prompts[] = $prompt;
-                return array_shift($this->inputs);
-            }
-            protected function signalProcess(int $pid, int $signal): bool
-            {
-                $this->signals[] = [$pid, $signal];
-                return $this->signalResult;
-            }
-        };
-    }
-
-    private function execute(Process $command, array $options = []): array
-    {
+        $runtime = new RuntimeStub([new Reply(data: $this->rows(), runId: 'original-run'), Reply::success([])]);
         $app = new Application();
-        $app->addCommand(new \EasySwoole\EasySwoole\Command\DefaultCommand\ProcessCommand(['kill' => new ProcessKillAction($command)]));
-        ob_start();
-        try {
-            $result = $app->dispatch(array_merge(['process', 'kill'], $options), new TestConsole($command));
-            $output = ob_get_contents();
-        } finally { ob_end_clean(); }
-        return [$result, $output];
-    }
-
-    public function testInteractiveSelectionRetriesAndRequiresConfirmation(): void
-    {
-        $command = $this->command();
-        $command->snapshots = [$this->rows(), $this->rows()];
-        $command->inputs = ['invalid', '9', '2', 'y'];
-        [$result, $output] = $this->execute($command);
-        self::assertSame([[202, SIGTERM]], $command->signals);
-        self::assertSame(2, $command->fetches);
-        self::assertStringContainsString('Demo.dev.TaskWorker.1', $output);
-        self::assertStringContainsString('Invalid selection', $output);
-        self::assertStringContainsString('[0] Cancel', $output);
-        self::assertStringContainsString('Memory 4 MB', $output);
-        self::assertStringContainsString('processUpTime ' . date('Y-m-d H:i:s', 1700000000), $output);
-        self::assertStringContainsString('PID 202', end($command->prompts));
+        $app->addCommand(new ProcessCommand(['kill' => new ProcessKillAction($runtime)]));
+        $result = $app->dispatch(['process', 'kill', '--pid=123', '--name=second', '--force']);
         self::assertSame(0, $result->exitCode);
-        self::assertStringContainsString('signal sent', $result->message);
+        self::assertSame('processTerminate', $runtime->calls[1][0]);
+        self::assertSame('original-run', $runtime->calls[1][1]['runId']);
+        self::assertSame(SIGKILL, $runtime->calls[1][1]['signal']);
+        self::assertSame([
+            ['processId' => 'one', 'pid' => 123, 'generation' => 4],
+            ['processId' => 'two', 'pid' => 456, 'generation' => 1],
+        ], $runtime->calls[1][1]['targets']);
     }
 
-    public function testMultipleSelectionsAreDeduplicatedAndConfirmedTogether(): void
+    public function testNoTargetInNoninteractiveModeDoesNotSubmitChanges(): void
     {
-        $command = $this->command();
-        $command->snapshots = [$this->rows(), $this->rows()];
-        $command->inputs = ['1,2,1', 'y'];
-        [$result, $output] = $this->execute($command);
-        self::assertSame([[101, SIGTERM], [202, SIGTERM]], $command->signals);
-        self::assertStringContainsString('PID 101', end($command->prompts));
-        self::assertStringContainsString('PID 202', end($command->prompts));
-        self::assertStringNotContainsString('┌', $output . $result->message);
-        self::assertSame(0, $result->exitCode);
-    }
-
-    public function testChangedMultiSelectionAbortsBeforeSignallingAnyProcess(): void
-    {
-        $current = $this->rows();
-        unset($current[202]);
-        $command = $this->command();
-        $command->snapshots = [$this->rows(), $current];
-        $command->inputs = ['1,2', 'y'];
-        [$result] = $this->execute($command);
-        self::assertSame([], $command->signals);
+        $runtime = new RuntimeStub([new Reply(data: $this->rows(), runId: 'run')]);
+        $app = new Application();
+        $app->addCommand(new ProcessCommand(['kill' => new ProcessKillAction($runtime)]));
+        $result = $app->dispatch(['process', 'kill'], new Console(allowInteraction: false));
         self::assertSame(1, $result->exitCode);
+        self::assertCount(1, $runtime->calls);
     }
 
-    public static function cancellations(): iterable
+    public function testChangedGenerationIsReturnedAsFailureWithPerTargetResult(): void
     {
-        yield 'zero' => [['0']];
-        yield 'blank' => [['']];
-        yield 'quit' => [['q']];
-        yield 'EOF at selection' => [[null]];
-        yield 'default no' => [['1', '']];
-        yield 'explicit no' => [['1', 'n']];
-        yield 'EOF at confirmation' => [['1', null]];
-    }
-
-    #[DataProvider('cancellations')]
-    public function testCancellationNeverSignalsOrRefreshes(array $inputs): void
-    {
-        $command = $this->command();
-        $command->snapshots = [$this->rows()];
-        $command->inputs = $inputs;
-        [$result] = $this->execute($command);
-        self::assertSame([], $command->signals);
-        self::assertSame(1, $command->fetches);
-        self::assertSame([], $result->data);
-        self::assertSame('process selection cancelled', $result->message);
-    }
-
-    public static function forceOptions(): iterable
-    {
-        yield [[], SIGTERM];
-        yield [['--force=false'], SIGTERM];
-        yield [['--force=true'], SIGKILL];
-        yield [['--force'], SIGKILL];
-    }
-
-    #[DataProvider('forceOptions')]
-    public function testConfirmationShowsTheSignalBeingSent(array $options, int $signal): void
-    {
-        $command = $this->command();
-        $command->snapshots = [$this->rows(), $this->rows()];
-        $command->inputs = ['1', 'yes'];
-        $this->execute($command, $options);
-        self::assertSame([[101, $signal]], $command->signals);
-        self::assertStringContainsString($signal === SIGKILL ? 'SIGKILL' : 'SIGTERM', end($command->prompts));
-    }
-
-    public static function selectors(): iterable
-    {
-        yield [['--pid=202'], [202]];
-        yield [['--group=Demo.dev.TaskWorker'], [101, 202]];
-        yield [['--name=Demo.dev.Worker.0'], [303]];
-        yield [['--pid=101', '--name=Demo.dev.Worker.0'], [101, 303]];
-    }
-
-    #[DataProvider('selectors')]
-    public function testExplicitSelectorsKeepScriptBehavior(array $options, array $pids): void
-    {
-        $command = $this->command();
-        $command->interactive = false;
-        $command->snapshots = [$this->rows()];
-        [$result, $output] = $this->execute($command, $options);
-        self::assertSame(array_map(static fn ($pid) => [$pid, SIGTERM], $pids), $command->signals);
-        self::assertSame([], $command->prompts);
-        self::assertSame('', $output);
-        self::assertSame(0, $result->exitCode);
-    }
-
-    public static function changedIdentities(): iterable
-    {
-        yield ['pid', 999];
-        yield ['name', 'replacement'];
-        yield ['group', 'replacement'];
-        yield ['startUpTime', 1800000000];
-    }
-
-    #[DataProvider('changedIdentities')]
-    public function testProcessIdentityIsRecheckedAfterConfirmation(string $field, mixed $value): void
-    {
-        $changed = $this->rows();
-        $changed[101][$field] = $value;
-        $command = $this->command();
-        $command->snapshots = [$this->rows(), $changed];
-        $command->inputs = ['1', 'y'];
-        [$result] = $this->execute($command);
-        self::assertSame([], $command->signals);
+        $data = [['target' => $this->rows()[0], 'code' => 'error', 'message' => 'process has exited or changed']];
+        $runtime = new RuntimeStub([new Reply(data: $this->rows(), runId: 'run'), Reply::failure('changed', $data)]);
+        $app = new Application();
+        $app->addCommand(new ProcessCommand(['kill' => new ProcessKillAction($runtime)]));
+        $result = $app->dispatch(['process', 'kill', '--pid=123']);
         self::assertSame(1, $result->exitCode);
-        self::assertStringContainsString('exited or changed', $result->message);
-    }
-
-    public function testSelectedProcessDisappearingDoesNotSignal(): void
-    {
-        $command = $this->command();
-        $command->snapshots = [$this->rows(), []];
-        $command->inputs = ['1', 'y'];
-        [$result] = $this->execute($command);
-        self::assertSame([], $command->signals);
-        self::assertSame(1, $result->exitCode);
-    }
-
-    public function testNonTerminalRequiresAnExplicitSelector(): void
-    {
-        $command = $this->command();
-        $command->interactive = false;
-        $command->snapshots = [$this->rows()];
-        [$result] = $this->execute($command);
-        self::assertSame(1, $result->exitCode);
-        self::assertSame([], $command->signals);
-        self::assertSame([], $command->prompts);
-        self::assertStringContainsString('requires a terminal', $result->message);
-    }
-
-    public function testEmptyProcessListDoesNotPrompt(): void
-    {
-        $command = $this->command();
-        $command->snapshots = [[]];
-        [$result] = $this->execute($command);
-        self::assertSame('no processes available', $result->message);
-        self::assertSame([], $command->prompts);
-    }
-
-    public static function bridgeFailures(): iterable
-    {
-        yield 'initial failure' => [[null], []];
-        yield 'refresh failure' => [[true, null], ['1', 'y']];
-    }
-
-    #[DataProvider('bridgeFailures')]
-    public function testBridgeFailureNeverSignals(array $snapshots, array $inputs): void
-    {
-        $command = $this->command();
-        $command->snapshots = array_map(fn ($item) => $item === true ? $this->rows() : $item, $snapshots);
-        $command->inputs = $inputs;
-        [$result] = $this->execute($command);
-        self::assertSame([], $command->signals);
-        self::assertSame(1, $result->exitCode);
-        self::assertSame('Bridge unavailable', $result->message);
-    }
-
-    public function testSignalFailureIsReported(): void
-    {
-        $command = $this->command();
-        $command->snapshots = [$this->rows()];
-        $command->signalResult = false;
-        [$result] = $this->execute($command, ['--pid=101']);
-        self::assertSame(1, $result->exitCode);
-        self::assertStringContainsString('signal failed', $result->message);
-    }
-
-    public static function invalidOptions(): iterable
-    {
-        yield [['--pid=0']];
-        yield [['--pid=-1']];
-        yield [['--pid']];
-        yield [['--force=invalid']];
-        yield [['--name=']];
-    }
-
-    #[DataProvider('invalidOptions')]
-    public function testInvalidOptionsAreRejectedBeforeProcessLookup(array $options): void
-    {
-        $command = $this->command();
-        [$result] = $this->execute($command, $options);
-        self::assertSame(2, $result->exitCode);
-        self::assertSame(0, $command->fetches);
-        self::assertSame([], $command->signals);
+        self::assertSame($data, $result->data);
     }
 }

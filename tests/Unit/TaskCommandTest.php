@@ -4,66 +4,84 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Test\Unit;
 
-use EasySwoole\Bridge\{Package, StatusEnum};
 use EasySwoole\Command\Application;
-use EasySwoole\EasySwoole\Command\RuntimeClient;
-use EasySwoole\EasySwoole\Command\DefaultCommand\{TaskReloadAction, TaskShowAction};
+use EasySwoole\Command\Console\Console;
+use EasySwoole\EasySwoole\Internal\Bridge\Reply;
+use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\{TaskCommand, TaskReloadAction, TaskShowAction};
+use EasySwoole\EasySwoole\Test\Support\RuntimeStub;
 use PHPUnit\Framework\TestCase;
 
 final class TaskCommandTest extends TestCase
 {
-    private function runtime(mixed $rows, StatusEnum $status = StatusEnum::SUCCESS): RuntimeClient
+    public function testOrdinaryReloadSubmitsOneRuntimeRequestAndPreservesPartialResults(): void
     {
-        return new class($rows, $status) extends RuntimeClient {
-            public function __construct(private mixed $rows, private StatusEnum $status) {}
-            public function call(string $action, array $arguments = []): Package {
-                $package = new Package(); $package->setStatus($this->status); $package->setArgs($this->rows); $package->setMsg('offline');
-                return $package;
-            }
-        };
-    }
-
-    public function testTaskReloadDeduplicatesPidsAndPreservesFalseForce(): void
-    {
-        $command = new class($this->runtime([123, 123, 456])) extends TaskReloadAction {
-            public array $signals = [];
-            protected function signalTaskWorker(int $pid, int $signal): bool { $this->signals[] = [$pid, $signal]; return $pid !== 456; }
-        };
-        $app = new Application(); $app->addCommand(new \EasySwoole\EasySwoole\Command\DefaultCommand\TaskCommand(['reload' => $command]));
+        $rows = [['pid' => 123, 'code' => 'ok'], ['pid' => 456, 'code' => 'error']];
+        $runtime = new RuntimeStub([Reply::failure('some signals failed', $rows)]);
+        $app = new Application();
+        $app->addCommand(new TaskCommand(['reload' => new TaskReloadAction($runtime)]));
         $result = $app->dispatch(['task', 'reload', '--force=false']);
-        self::assertSame([[123, SIGTERM], [456, SIGTERM]], $command->signals);
+        self::assertSame([['taskReload', ['signal' => SIGTERM], 3.0]], $runtime->calls);
         self::assertSame(1, $result->exitCode);
-        self::assertSame(['signal' => SIGTERM, 'sent' => [123], 'failed' => [456]], $result->data);
+        self::assertSame($rows, $result->data);
     }
 
-    public function testMalformedTaskPidListAbortsBeforeAnySignal(): void
-    {
-        $command = new class($this->runtime([123, 0])) extends TaskReloadAction {
-            public array $signals = [];
-            protected function signalTaskWorker(int $pid, int $signal): bool { $this->signals[] = [$pid, $signal]; return true; }
-        };
-        $app = new Application(); $app->addCommand(new \EasySwoole\EasySwoole\Command\DefaultCommand\TaskCommand(['reload' => $command]));
-        $result = $app->dispatch(['task', 'reload']);
-        self::assertSame(1, $result->exitCode);
-        self::assertSame([], $command->signals);
-    }
-
-    public function testTaskShowRetainsStructuredRowsAndFormatsStatus(): void
+    public function testTaskShowUsesComponentStatusInsteadOfRegistryHeartbeat(): void
     {
         $rows = [0 => ['pid' => 123, 'accepting' => 0, 'running' => 1, 'success' => 5, 'fail' => 2, 'startUpTime' => 1700000000]];
-        $app = new Application(); $app->addCommand(new \EasySwoole\EasySwoole\Command\DefaultCommand\TaskCommand(['show' => new TaskShowAction($this->runtime($rows))]));
+        $app = new Application();
+        $app->addCommand(new TaskCommand(['show' => new TaskShowAction(new RuntimeStub([Reply::success($rows)]))]));
         $result = $app->dispatch(['task', 'show']);
-        self::assertSame(0, $result->exitCode);
         self::assertSame($rows, $result->data);
         self::assertStringContainsString('State draining', $result->message);
-        self::assertStringContainsString('Running 1   Success 5   Fail 2', $result->message);
     }
 
-    public function testTaskShowReturnsBridgeFailure(): void
+    public function testRollingReloadUsesOriginalRunAndGenerationAndWaitsForReplacement(): void
     {
-        $app = new Application(); $app->addCommand(new \EasySwoole\EasySwoole\Command\DefaultCommand\TaskCommand(['show' => new TaskShowAction($this->runtime(null, StatusEnum::CONNECT_ERROR))]));
-        $result = $app->dispatch(['task', 'show']);
-        self::assertSame(1, $result->exitCode);
-        self::assertSame('offline', $result->message);
+        $runtime = new RuntimeStub([
+            new Reply(data: [0 => ['pid' => 111, 'generation' => 1, 'accepting' => 1]], runId: 'original'),
+            Reply::success(),
+            Reply::success([0 => ['pid' => 222, 'generation' => 2, 'accepting' => 1]]),
+        ]);
+        $action = new class($runtime) extends TaskReloadAction {
+            protected function pidExists(int $pid): bool { return false; }
+        };
+        $app = new Application();
+        $app->addCommand(new TaskCommand(['reload' => $action]));
+        $output = fopen('php://temp', 'w+');
+        try {
+            $result = $app->dispatch(['task', 'reload', '--rolling', '--timeout=1'], new Console(output: $output));
+        } finally { fclose($output); }
+        self::assertSame(0, $result->exitCode);
+        self::assertSame([0 => ['oldPid' => 111, 'pid' => 222, 'signal' => SIGTERM]], $result->data);
+        self::assertSame('original', $runtime->calls[1][1]['runId']);
+        self::assertSame(1, $runtime->calls[1][1]['generation']);
+        self::assertLessThanOrEqual(1, $runtime->calls[1][2]);
+        self::assertLessThanOrEqual($runtime->calls[1][2], $runtime->calls[2][2]);
     }
+    public function testRollingFailureKeepsCompletedWorkersAndStopsFurtherRequests(): void
+    {
+        $runtime = new RuntimeStub([
+            new Reply(data: [
+                0 => ['pid' => 111, 'generation' => 1, 'accepting' => 1],
+                1 => ['pid' => 333, 'generation' => 1, 'accepting' => 1],
+            ], runId: 'original'),
+            Reply::success(),
+            Reply::success([0 => ['pid' => 222, 'generation' => 2, 'accepting' => 1]]),
+            Reply::failure('worker has changed'),
+        ]);
+        $action = new class($runtime) extends TaskReloadAction {
+            protected function pidExists(int $pid): bool { return false; }
+        };
+        $app = new Application();
+        $app->addCommand(new TaskCommand(['reload' => $action]));
+        $output = fopen('php://temp', 'w+');
+        try {
+            $result = $app->dispatch(['task', 'reload', '--rolling', '--timeout=1'], new Console(output: $output));
+        } finally { fclose($output); }
+        self::assertSame(1, $result->exitCode);
+        self::assertSame('worker has changed', $result->message);
+        self::assertSame([0 => ['oldPid' => 111, 'pid' => 222, 'signal' => SIGTERM]], $result->data);
+        self::assertCount(4, $runtime->calls);
+    }
+
 }

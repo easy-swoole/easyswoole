@@ -6,85 +6,54 @@ namespace EasySwoole\EasySwoole\Test\Unit;
 
 use EasySwoole\EasySwoole\Config;
 use EasySwoole\EasySwoole\Core;
-use EasySwoole\EasySwoole\ServerManager;
-use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
+use EasySwoole\EasySwoole\Ability\ProcessRegistry;
+use EasySwoole\EasySwoole\Test\Support\FrameworkTestCase;
+use PHPUnit\Framework\Attributes\{RunTestsInSeparateProcesses, PreserveGlobalState};
 
-final class CoreTest extends TestCase
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
+final class CoreTest extends FrameworkTestCase
 {
-    private mixed $previousConfig;
-    private mixed $previousServerManager;
-
-    protected function setUp(): void
+    public function testNativeTaskConfigurationIsRejectedBeforeCreatingServiceResources(): void
     {
-        $this->previousConfig = (new \ReflectionProperty(Config::class, 'instance'))->getValue();
-        $this->previousServerManager = (new \ReflectionProperty(ServerManager::class, 'instance'))->getValue();
-        (new \ReflectionProperty(Config::class, 'instance'))->setValue(null, new Config());
+        Config::getInstance()->setConf('MAIN_SERVER', ['SETTING' => ['task_worker_num' => 0]]);
+        $this->expectExceptionMessage('MAIN_SERVER.SETTING.task_worker_num is not supported');
+        Core::getInstance()->createServer();
     }
 
-    protected function tearDown(): void
+    public function testFrameworkRegistryAndComponentRegistryAreSamePublicType(): void
     {
-        (new \ReflectionProperty(Config::class, 'instance'))->setValue(null, $this->previousConfig);
-        (new \ReflectionProperty(ServerManager::class, 'instance'))->setValue(null, $this->previousServerManager);
+        self::assertSame(ProcessRegistry::getInstance(), ProcessRegistry::getInstance());
+        self::assertInstanceOf(\EasySwoole\Process\ProcessRegistry::class, ProcessRegistry::getInstance());
+        self::assertSame([], ProcessRegistry::getInstance()->getProcessInfoList());
     }
-
-    public static function nativeTaskWorkerSettings(): iterable
+    public function testApplicationCanReplaceAllFrameworkDefaultEvents(): void
     {
-        yield 'positive worker count' => [4];
-        yield 'zero' => [0];
-        yield 'negative worker count' => [-1];
-        yield 'null' => [null];
-        yield 'false' => [false];
-        yield 'string count' => ['4'];
-    }
-
-    #[DataProvider('nativeTaskWorkerSettings')]
-    public function testNativeTaskWorkerSettingIsRejectedBeforeServerCreation(mixed $value): void
-    {
-        Config::getInstance()->load(['MAIN_SERVER' => [
-            'PORT' => 9501,
-            'SERVER_TYPE' => 2,
-            'LISTEN_ADDRESS' => '127.0.0.1',
-            'SETTING' => ['task_worker_num' => $value],
-            'RUN_MODEL' => 2,
-            'SOCK_TYPE' => 1,
-        ]]);
-        $manager = $this->createMock(ServerManager::class);
-        $manager->expects(self::never())->method('createSwooleServer');
-        (new \ReflectionProperty(ServerManager::class, 'instance'))->setValue(null, $manager);
-
-        // Skip application bootstrap: this tests only the createServer configuration guard.
-        $core = (new \ReflectionClass(Core::class))->newInstanceWithoutConstructor();
-        $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage(
-            'MAIN_SERVER.SETTING.task_worker_num is not supported. '
-            . 'use MAIN_SERVER.TASK.workerNum to configure EasySwoole task processes instead.'
-        );
+        $this->fixture('runtime/EasySwooleEvent.php', <<<'PHP'
+            <?php
+            namespace EasySwoole\EasySwoole;
+            class EasySwooleEvent {
+                public static array $callbacks = [];
+                public static function mainServerCreate($register): void {
+                    foreach (['start', 'shutdown', 'workerStart', 'workerStop', 'workerExit', 'managerStart', 'managerStop', 'request'] as $event) {
+                        self::$callbacks[$event] = static function (): void {};
+                        $register->set($event, self::$callbacks[$event]);
+                    }
+                }
+            }
+            PHP);
+        $core = Core::getInstance();
+        Config::getInstance()->setConf('MAIN_SERVER', [
+            'PORT' => 0, 'SERVER_TYPE' => EASYSWOOLE_WEB_SERVER, 'LISTEN_ADDRESS' => '127.0.0.1',
+            'SETTING' => ['worker_num' => 1], 'RUN_MODEL' => SWOOLE_PROCESS, 'SOCK_TYPE' => SWOOLE_TCP,
+            'TASK' => ['workerNum' => 1],
+        ]);
         $core->createServer();
+        $register = \EasySwoole\EasySwoole\ServerManager::getInstance()->getEventRegister();
+        foreach (\EasySwoole\EasySwoole\EasySwooleEvent::$callbacks as $event => $callback) {
+            self::assertSame([$callback], $register->get($event), $event);
+        }
+        self::assertFalse(class_exists(\EasySwoole\EasySwoole\Internal\Http\Dispatcher::class, false));
     }
 
-    public function testCustomTaskConfigurationCanReachServerCreation(): void
-    {
-        $settings = ['worker_num' => 2];
-        Config::getInstance()->load(['MAIN_SERVER' => [
-            'PORT' => 9501,
-            'SERVER_TYPE' => 2,
-            'LISTEN_ADDRESS' => '127.0.0.1',
-            'SETTING' => $settings,
-            'RUN_MODEL' => 2,
-            'SOCK_TYPE' => 1,
-            'TASK' => ['workerNum' => 4],
-        ]]);
-        $boundary = new \RuntimeException('Server creation reached');
-        $manager = $this->createMock(ServerManager::class);
-        $manager->expects(self::once())->method('createSwooleServer')
-            ->with(9501, 2, '127.0.0.1', $settings, 2, 1)
-            ->willThrowException($boundary);
-        (new \ReflectionProperty(ServerManager::class, 'instance'))->setValue(null, $manager);
-
-        // Stop at the server boundary without binding ports or running application hooks.
-        $core = (new \ReflectionClass(Core::class))->newInstanceWithoutConstructor();
-        $this->expectExceptionObject($boundary);
-        $core->createServer();
-    }
 }

@@ -9,29 +9,22 @@
 namespace EasySwoole\EasySwoole;
 
 
-use EasySwoole\Component\Di;
-use EasySwoole\Component\Process\Manager;
+use EasySwoole\Component\Container\Di;
+use EasySwoole\EasySwoole\Ability\ProcessRegistry;
+use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
+use EasySwoole\Process\ProcessReporter;
 use EasySwoole\Component\Singleton;
 use EasySwoole\EasySwoole\AbstractInterface\Log\LoggerInterface;
 use EasySwoole\EasySwoole\AbstractInterface\Log\TriggerLocation;
-use EasySwoole\EasySwoole\Bridge\Bridge;
-use EasySwoole\EasySwoole\Crontab\Crontab;
-use EasySwoole\EasySwoole\Http\Dispatcher;
-use EasySwoole\EasySwoole\Swoole\EventHelper;
-use EasySwoole\EasySwoole\Swoole\EventRegister;
-use EasySwoole\EasySwoole\Task\TaskManager;
+use EasySwoole\EasySwoole\Internal\Bridge\Bridge;
+use EasySwoole\EasySwoole\Ability\Crontab;
+use EasySwoole\EasySwoole\Internal\Http\Dispatcher;
+use EasySwoole\EasySwoole\Runtime\EventRegister;
+use EasySwoole\EasySwoole\Ability\TaskManager;
 use EasySwoole\EasySwoole\Utility\DefaultLogger;
 use EasySwoole\EasySwoole\Utility\DefaultTrigger;
-use EasySwoole\Http\Message\Status;
-use EasySwoole\Http\Request;
-use EasySwoole\Http\Response;
-use EasySwoole\Utility\File;
 use Swoole\Server;
 use Swoole\Timer;
-use Swoole\Http\Request as SwooleRequest;
-use Swoole\Http\Response as SwooleResponse;
-use Swoole\Event as SwooleEvent;
-use EasySwoole\Crontab\Config as CrontabConfig;
 
 ////////////////////////////////////////////////////////////////////
 //                          _ooOoo_                               //
@@ -60,6 +53,10 @@ class Core
     use Singleton;
 
     protected string $runMode = 'dev';
+    private ?RuntimeInstance $runtimeInstance = null;
+    private ?Bridge $bridge = null;
+    private ?ProcessReporter $nativeReporter = null;
+    private ?int $heartbeatTimer = null;
 
     function __construct()
     {
@@ -100,7 +97,8 @@ class Core
         $this->loadEnv();
         //临时文件和Log目录初始化
         $this->sysDirectoryInit();
-        // 初始化initialize
+        // 在用户 initialize 前准备全局共享注册器。
+        ProcessRegistry::getInstance();
         EasySwooleEvent::initialize();
         //注册错误回调
         $this->registerErrorHandler();
@@ -116,12 +114,20 @@ class Core
                 . 'use MAIN_SERVER.TASK.workerNum to configure EasySwoole task processes instead.'
             );
         }
-        ServerManager::getInstance()->createSwooleServer(
-            $conf['PORT'], $conf['SERVER_TYPE'], $conf['LISTEN_ADDRESS'], $conf['SETTING'], $conf['RUN_MODEL'], $conf['SOCK_TYPE']
-        );
-        EasySwooleEvent::mainServerCreate(ServerManager::getInstance()->getEventRegister());
-        $this->registerDefaultCallBack(ServerManager::getInstance()->getSwooleServer(), $conf['SERVER_TYPE']);
-        $this->extraHandler();
+        $this->runtimeInstance = new RuntimeInstance(RUNNING_ROOT, $this->runMode);
+        $this->runtimeInstance->acquire();
+        try {
+            ServerManager::getInstance()->createSwooleServer(
+                $conf['PORT'], $conf['SERVER_TYPE'], $conf['LISTEN_ADDRESS'], $conf['SETTING'], $conf['RUN_MODEL'], $conf['SOCK_TYPE']
+            );
+            // 默认事件先注册，应用在 mainServerCreate 中可用 set 完整接管。
+            $this->registerDefaultCallBack($conf['SERVER_TYPE']);
+            EasySwooleEvent::mainServerCreate(ServerManager::getInstance()->getEventRegister());
+            $this->extraHandler();
+        } catch (\Throwable $error) {
+            $this->runtimeInstance->release();
+            throw $error;
+        }
         return $this;
     }
 
@@ -146,7 +152,7 @@ class Core
             $tempDir = rtrim($tempDir, '/');
         }
         if (!is_dir($tempDir)) {
-            File::createDirectory($tempDir);
+            if (!mkdir($tempDir, 0777, true) && !is_dir($tempDir)) { throw new \RuntimeException('cannot create temporary directory'); }
         }
         defined('EASYSWOOLE_TEMP_DIR') or define('EASYSWOOLE_TEMP_DIR', $tempDir);
 
@@ -158,7 +164,7 @@ class Core
             $logDir = rtrim($logDir, '/');
         }
         if (!is_dir($logDir)) {
-            File::createDirectory($logDir);
+            if (!mkdir($logDir, 0777, true) && !is_dir($logDir)) { throw new \RuntimeException('cannot create log directory'); }
         }
         defined('EASYSWOOLE_LOG_DIR') or define('EASYSWOOLE_LOG_DIR', $logDir);
 
@@ -234,109 +240,76 @@ class Core
         register_shutdown_function($func);
     }
 
-    private function registerDefaultCallBack(Server $server, int $serverType): void
+    private function registerDefaultCallBack(int $serverType): void
     {
-        /*
-         * 注册默认回调
-         */
-        if (in_array($serverType, [EASYSWOOLE_WEB_SERVER, EASYSWOOLE_WEB_SOCKET_SERVER], true)) {
-            $namespace = Di::getInstance()->get(SysConst::HTTP_CONTROLLER_NAMESPACE);
-            if (empty($namespace)) {
-                $namespace = 'App\\HttpController\\';
-            }
-            $depth = intval(Di::getInstance()->get(SysConst::HTTP_CONTROLLER_MAX_DEPTH));
-            $depth = max($depth, 5);
-            $dispatcher = Dispatcher::getInstance()->setNamespacePrefix($namespace)->setMaxDepth($depth);
-            //补充HTTP_EXCEPTION_HANDLER默认回调
-            $httpExceptionHandler = Di::getInstance()->get(SysConst::HTTP_EXCEPTION_HANDLER);
-            if (!is_callable($httpExceptionHandler)) {
-                $httpExceptionHandler = function ($throwable, $request, $response) {
-                    $response->withStatus(Status::CODE_INTERNAL_SERVER_ERROR);
-                    $response->write(nl2br($throwable->getMessage() . "\n" . $throwable->getTraceAsString()));
-                    Trigger::getInstance()->throwable($throwable);
-                };
-                Di::getInstance()->set(SysConst::HTTP_EXCEPTION_HANDLER, $httpExceptionHandler);
-            }
-            $dispatcher->setHttpExceptionHandler($httpExceptionHandler);
-            $requestHook = Di::getInstance()->get(SysConst::HTTP_GLOBAL_ON_REQUEST);
-            $afterRequestHook = Di::getInstance()->get(SysConst::HTTP_GLOBAL_AFTER_REQUEST);
-            EventHelper::on($server, EventRegister::onRequest, function (SwooleRequest $request, SwooleResponse $response) use ($dispatcher, $requestHook, $afterRequestHook) {
-                $request_psr = new Request($request);
-                $response_psr = new Response($response);
-                try {
-                    $ret = null;
-                    if (is_callable($requestHook)) {
-                        $ret = call_user_func($requestHook, $request_psr, $response_psr);
-                    }
-                    if ($ret !== false) {
-                        $dispatcher->dispatch($request_psr, $response_psr);
-                    }
-                } catch (\Throwable $throwable) {
-                    call_user_func(Di::getInstance()->get(SysConst::HTTP_EXCEPTION_HANDLER), $throwable, $request_psr, $response_psr);
-                } finally {
-                    try {
-                        if (is_callable($afterRequestHook)) {
-                            call_user_func($afterRequestHook, $request_psr, $response_psr);
-                        }
-                    } catch (\Throwable $throwable) {
-                        call_user_func(Di::getInstance()->get(SysConst::HTTP_EXCEPTION_HANDLER), $throwable, $request_psr, $response_psr);
-                    }
+        $register = ServerManager::getInstance()->getEventRegister();
+        $name = Config::getInstance()->getConf('SERVER_NAME');
+        $group = $name . '.' . $this->runMode;
+        $register->add(EventRegister::onStart, function () use ($name, $group): void {
+            $this->reportNative('easyswoole.master', $name, $group . '.Master', false);
+            $this->runtimeInstance->publish([
+                'masterPid' => getmypid(),
+                'pidFile' => Config::getInstance()->getConf('MAIN_SERVER.SETTING.pid_file'),
+                'socketPath' => $this->bridge->getConfig()->getSocketFile(),
+                'maxPacketSize' => $this->bridge->maxPacketSize,
+            ]);
+        });
+        $register->add(EventRegister::onManagerStart, function () use ($name, $group): void {
+            $this->setProcessName($name . '.Manager');
+            $this->reportNative('easyswoole.manager', $name . '.Manager', $group . '.Manager', false);
+        });
+        $register->add(EventRegister::onWorkerStart, function (Server $server, int $workerId) use ($group): void {
+            $processName = $group . '.Worker.' . $workerId;
+            $this->setProcessName($processName);
+            $this->reportNative('easyswoole.worker.' . $workerId, $processName, $group . '.Worker', true);
+        });
+
+        $stopReporter = function (): void {
+            if ($this->heartbeatTimer !== null) { Timer::clear($this->heartbeatTimer); $this->heartbeatTimer = null; }
+            $this->nativeReporter?->shutdown();
+        };
+        foreach ([EventRegister::onWorkerStop, EventRegister::onWorkerExit, EventRegister::onManagerStop] as $event) {
+            $register->add($event, $stopReporter);
+        }
+        $register->add(EventRegister::onShutdown, function () use ($stopReporter): void {
+            $stopReporter();
+            $this->runtimeInstance->cleanup();
+            $this->runtimeInstance->release();
+        });
+
+        if (in_array($serverType, [EASYSWOOLE_WEB_SERVER, EASYSWOOLE_WEB_SOCKET_SERVER], true)
+            && !$register->get(EventRegister::onRequest)) {
+            $handler = null;
+            $request = static function ($nativeRequest, $nativeResponse) use (&$handler): void {
+                if ($handler === null) {
+                    $di = Di::getInstance();
+                    $handler = new \EasySwoole\EasySwoole\Internal\Http\RequestHandler(
+                        Dispatcher::getInstance(), $di->get(SysConst::HTTP_GLOBAL_ON_REQUEST),
+                        $di->get(SysConst::HTTP_GLOBAL_AFTER_REQUEST), $di->get(SysConst::HTTP_EXCEPTION_HANDLER),
+                    );
                 }
-                $response_psr->__response();
+                $handler($nativeRequest, $nativeResponse);
+            };
+            $register->set(EventRegister::onRequest, $request);
+            $register->add(EventRegister::onWorkerStart, static function () use ($register, $request): void {
+                // 用户 set(request) 接管后，不初始化已不再使用的默认 Dispatcher。
+                if (!in_array($request, $register->get(EventRegister::onRequest) ?? [], true)) { return; }
+                $dispatcher = Dispatcher::getInstance();
+                if (\Swoole\Coroutine::getCid() >= 0) { $dispatcher->initialize(); }
+                else { \Swoole\Coroutine::create($dispatcher->initialize(...)); }
             });
         }
+    }
 
-        $register = ServerManager::getInstance()->getEventRegister();
-        //注册默认的worker start
-        EventHelper::registerWithAdd($register, EventRegister::onWorkerStart, function (Server $server, $workerId) {
-            $serverName = Config::getInstance()->getConf('SERVER_NAME');
-
-            $processName = "{$serverName}.{$this->runMode}.Worker.{$workerId}";
-            $this->setProcessName($processName);
-            $table = Manager::getInstance()->getProcessTable();
-            $pid = getmypid();
-            $table->set($pid, [
-                'pid' => $pid,
-                'name' => $processName,
-                'group' => "{$serverName}.{$this->runMode}.Worker",
-                'startUpTime' => time()
-            ]);
-            Timer::tick(1 * 1000, function () use ($table, $pid) {
-                $table->set($pid, [
-                    'memoryUsage' => memory_get_usage(),
-                    'memoryPeakUsage' => memory_get_peak_usage(true),
-                    'lastHeartBeat'=>time()
-                ]);
-            });
-            register_shutdown_function(function () use ($pid) {
-                $table = Manager::getInstance()->getProcessTable();
-                $table->del($pid);
-            });
-        });
-        //onWorkerStop,onWorkerExit,register_shutdown_function冗余清理
-        EventHelper::registerWithAdd($register, $register::onWorkerStop, function () {
-            $table = Manager::getInstance()->getProcessTable();
-            $pid = getmypid();
-            $table->del($pid);
-            Timer::clearAll();
-            SwooleEvent::exit();
-        });
-
-        /*
-         * 开启reload async的时候，清理事件
-         */
-        EventHelper::registerWithAdd($register, $register::onWorkerExit, function () {
-            $table = Manager::getInstance()->getProcessTable();
-            $pid = getmypid();
-            $table->del($pid);
-            Timer::clearAll();
-            SwooleEvent::exit();
-        });
-
-        EventHelper::registerWithAdd($register, EventRegister::onManagerStart, function (Server $server) {
-            $serverName = Config::getInstance()->getConf('SERVER_NAME');
-            $this->setProcessName($serverName . '.Manager');
-        });
+    private function reportNative(string $id, string $name, string $group, bool $heartbeat): void
+    {
+        $this->nativeReporter = ProcessRegistry::getInstance()->registerCurrent($id, $name, $group);
+        register_shutdown_function($this->nativeReporter->shutdown(...));
+        if ($heartbeat) {
+            $this->nativeReporter->heartBeat();
+            $this->heartbeatTimer = Timer::tick(ProcessReporter::HEARTBEAT_INTERVAL_MS,
+                fn () => $this->nativeReporter->heartBeat());
+        }
     }
 
     public function loadEnv(): void
@@ -353,15 +326,15 @@ class Core
 
     private function extraHandler(): void
     {
-        //注册Task进程
-        $server = ServerManager::getInstance()->getSwooleServer();
-        TaskManager::getInstance()->attachToServer($server);
-        //初始化进程管理器
-        Manager::getInstance()->attachToServer($server);
-        //初始化Bridge
-        Bridge::getInstance()->attachServer($server);
-        //注册Crontab
-        Crontab::getInstance()->attachToServer($server);
+        $registry = ProcessRegistry::getInstance();
+        $task = TaskManager::getInstance();
+        $crontab = Crontab::getInstance();
+        $task->attachRegistry($registry);
+        $crontab->attachRegistry($registry);
+        $this->bridge = new Bridge($this->runtimeInstance,
+            new \EasySwoole\EasySwoole\Internal\Bridge\BaseService($registry, ServerManager::getInstance()->getSwooleServer(), $task, $crontab));
+        $registry->addProcess($this->bridge);
+        $registry->attachToServer(ServerManager::getInstance()->getSwooleServer());
     }
 
     /**

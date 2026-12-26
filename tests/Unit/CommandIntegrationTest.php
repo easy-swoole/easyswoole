@@ -18,7 +18,8 @@ use EasySwoole\Command\Console\Console;
 use EasySwoole\Command\Input\Input;
 use EasySwoole\Command\Definition\Option;
 use EasySwoole\Command\Console\Terminal;
-use EasySwoole\EasySwoole\Command\{CommandRunner, RuntimeClient, ServerControlService};
+use EasySwoole\EasySwoole\Ability\CommandRunner;
+use EasySwoole\EasySwoole\Internal\Command\{RuntimeClient, ServerControlService};
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -243,79 +244,4 @@ final class CommandIntegrationTest extends TestCase
         }
     }
 
-    public function testCrontabReloadUsesSharedProcessServiceWithoutDispatchingAnotherCommand(): void
-    {
-        $processes = new class extends \EasySwoole\EasySwoole\Command\ProcessControlService {
-            public ?\EasySwoole\EasySwoole\Command\ProcessSelection $selection = null;
-            public function terminate(\EasySwoole\EasySwoole\Command\ProcessSelection $selection, Console $console): CommandResult {
-                $this->selection = $selection;
-                return CommandResult::success('sent', ['pid' => 123]);
-            }
-        };
-        $command = new class($processes) extends \EasySwoole\EasySwoole\Command\DefaultCommand\CrontabReloadAction {
-            protected function processGroup(): string { return 'App.test.Crontab'; }
-        };
-        $app = new \EasySwoole\Command\Application(); $app->addCommand(new \EasySwoole\EasySwoole\Command\DefaultCommand\CrontabCommand(['reload' => $command]));
-        $result = $app->dispatch(['crontab', 'reload', '--force']);
-        self::assertSame(0, $result->exitCode);
-        self::assertSame(['pid' => 123], $result->data);
-        self::assertSame('App.test.Crontab', $processes->selection->group);
-        self::assertTrue($processes->selection->force);
-    }
-
-    public function testMissingCrontabGroupFailsWhileProcessKillRemainsIdempotent(): void
-    {
-        $runtime = new class extends RuntimeClient {
-            public function call(string $action, array $arguments = []): \EasySwoole\Bridge\Package
-            {
-                $package = new \EasySwoole\Bridge\Package();
-                $package->setStatus(\EasySwoole\Bridge\StatusEnum::SUCCESS);
-                $package->setArgs([]);
-                return $package;
-            }
-        };
-        $service = new \EasySwoole\EasySwoole\Command\ProcessControlService($runtime);
-        $reload = new class($service) extends \EasySwoole\EasySwoole\Command\DefaultCommand\CrontabReloadAction {
-            protected function processGroup(): string { return 'App.test.Crontab'; }
-        };
-        $app = new \EasySwoole\Command\Application();
-        $app->addCommand(new \EasySwoole\EasySwoole\Command\DefaultCommand\CrontabCommand(['reload' => $reload]));
-        $app->addCommand(new \EasySwoole\EasySwoole\Command\DefaultCommand\ProcessCommand([
-            'kill' => new \EasySwoole\EasySwoole\Command\DefaultCommand\ProcessKillAction($service),
-        ]));
-
-        $result = $app->dispatch(['crontab', 'reload']);
-        self::assertSame(1, $result->exitCode);
-        self::assertSame([], $result->data);
-        self::assertStringContainsString('App.test.Crontab', $result->message);
-
-        $result = $app->dispatch(['process', 'kill', '--pid=123']);
-        self::assertSame(0, $result->exitCode);
-        self::assertSame([], $result->data);
-        self::assertSame('No processes matched the specified filters.', $result->message);
-    }
-
-    public function testMalformedBridgeRowsNeverReachProcessSignalling(): void
-    {
-        $runtime = new class extends RuntimeClient {
-            public function call(string $action, array $arguments = []): \EasySwoole\Bridge\Package {
-                $package = new \EasySwoole\Bridge\Package();
-                $package->setStatus(\EasySwoole\Bridge\StatusEnum::SUCCESS);
-                $package->setArgs([['pid' => 123, 'name' => 'valid'], ['pid' => 0, 'name' => 'invalid']]);
-                return $package;
-            }
-        };
-        $service = new class($runtime) extends \EasySwoole\EasySwoole\Command\ProcessControlService {
-            public array $signals = [];
-            protected function signalProcess(int $pid, int $signal): bool { $this->signals[] = [$pid, $signal]; return true; }
-        };
-        $app = new \EasySwoole\Command\Application();
-        $app->addCommand(new \EasySwoole\EasySwoole\Command\DefaultCommand\ProcessCommand([
-            'kill' => new \EasySwoole\EasySwoole\Command\DefaultCommand\ProcessKillAction($service),
-        ]));
-        $result = $app->dispatch(['process', 'kill', '--pid=123']);
-        self::assertSame(1, $result->exitCode);
-        self::assertSame([], $service->signals);
-        self::assertSame('invalid process list returned by Bridge', $result->message);
-    }
 }

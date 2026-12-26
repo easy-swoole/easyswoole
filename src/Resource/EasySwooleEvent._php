@@ -5,7 +5,7 @@ namespace EasySwoole\EasySwoole;
 
 
 use EasySwoole\EasySwoole\AbstractInterface\Event;
-use EasySwoole\EasySwoole\Swoole\EventRegister;
+use EasySwoole\EasySwoole\Runtime\EventRegister;
 use Swoole\Coroutine;
 
 class EasySwooleEvent implements Event

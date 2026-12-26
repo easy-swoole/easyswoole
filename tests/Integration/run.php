@@ -1,0 +1,265 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * 真实多进程验收：服务进程与 CLI 分别启动，所有文件写入临时项目。
+ * 执行：php tests/Integration/run.php。失败时保留临时目录和日志。
+ */
+require dirname(__DIR__, 2) . '/vendor/autoload.php';
+
+final class RuntimeIntegration
+{
+    private string $root;
+    private int $port;
+    private mixed $server = null;
+    private int $assertions = 0;
+
+    public function __construct(private readonly string $framework, private readonly bool $daemon = false, private readonly bool $raw = false)
+    {
+        $this->root = '/tmp/es4-test-' . bin2hex(random_bytes(5));
+        mkdir($this->root . '/App/HttpController', 0700, true);
+        mkdir($this->root . '/vendor/bin', 0700, true);
+        $autoload = var_export($framework . '/vendor/autoload.php', true);
+        file_put_contents($this->root . '/vendor/autoload.php', "<?php return require {$autoload};");
+        $binary = var_export($framework . '/bin/easyswoole.php', true);
+        // Composer 代理只提供自动加载路径并转入框架包内脚本。
+        file_put_contents($this->root . '/vendor/bin/easyswoole.php', "<?php\n"
+            . "\$GLOBALS['_composer_autoload_path'] = __DIR__ . '/../autoload.php';\n"
+            . "require {$binary};\n");
+        $socket = stream_socket_server('tcp://127.0.0.1:0', $errorCode, $errorMessage);
+        if ($socket === false) { throw new RuntimeException($errorMessage); }
+        $this->port = (int) substr(strrchr(stream_socket_get_name($socket, false), ':'), 1);
+        fclose($socket);
+        $fixture = dirname(__DIR__) . '/Fixtures/Runtime';
+        foreach (['EasySwooleEvent.php', 'query.php', 'manager-start.php'] as $file) { copy($fixture . '/' . $file, $this->root . '/' . $file); }
+        copy($daemon ? $framework . '/src/Resource/Http/Index._php' : $fixture . '/Index.php', $this->root . '/App/HttpController/Index.php');
+        copy($framework . '/src/Resource/Http/Router._php', $this->root . '/App/HttpController/Router.php');
+        copy($framework . '/src/Resource/http-document._php', $this->root . '/http-document.php');
+        copy($framework . '/src/Resource/easyswoole', $this->root . '/easyswoole.php');
+        file_put_contents($this->root . '/bootstrap.php', '<?php $loader = require __DIR__ . "/vendor/autoload.php"; $loader->addPsr4("App\\\\", __DIR__ . "/App", true);');
+        file_put_contents($this->root . '/secret', 'PRIVATE FILE CONTENT');
+        $config = [
+            'SERVER_NAME' => 'RuntimeTest',
+            'TEST_REPLACE_EVENTS' => $raw,
+            'TEMP_DIR' => $this->root . '/Temp',
+            'LOG' => ['dir' => $this->root . '/Log', 'displayConsole' => false],
+            'MAIN_SERVER' => [
+                'LISTEN_ADDRESS' => '127.0.0.1', 'PORT' => $this->port,
+                'SERVER_TYPE' => 2, 'RUN_MODEL' => SWOOLE_PROCESS, 'SOCK_TYPE' => SWOOLE_TCP,
+                'SETTING' => ['worker_num' => 1, 'reload_async' => true, 'max_wait_time' => 2,
+                    'enable_coroutine' => true, 'enable_deadlock_check' => false, 'pid_file' => $this->root . '/custom.pid'],
+                'TASK' => ['workerNum' => 2, 'maxRunningNum' => 4, 'pushTimeOut' => 2],
+            ],
+        ];
+        file_put_contents($this->root . '/dev.php', '<?php return ' . var_export($config, true) . ';');
+        if ($raw) {
+            // 原始 request 接管后不得装配默认 Dispatcher，故意放入无法使用的 Router。
+            file_put_contents($this->root . '/App/HttpController/Router.php', '<?php throw new RuntimeException("Router must not be loaded");');
+        }
+    }
+
+    public function run(): int
+    {
+        $success = false;
+        try {
+            $this->server = proc_open([PHP_BINARY, $this->root . ($this->raw ? '/manager-start.php' : '/easyswoole.php'), 'server', 'start', ...($this->daemon ? ['--d'] : [])],
+                [0 => ['file', '/dev/null', 'r'], 1 => ['file', $this->root . '/service.log', 'a'], 2 => ['file', $this->root . '/service.log', 'a']], $pipes, $this->root);
+            if (!is_resource($this->server)) { throw new RuntimeException('cannot launch service'); }
+            $this->wait(fn () => is_file($this->descriptionPath()), 'runtime description');
+            $description = $this->description();
+            $this->check($description['pidFile'] === $this->root . '/custom.pid', '自定义 PID 文件');
+            $rows = $this->wait(function (): array|false {
+                $reply = $this->query('processInfo');
+                return $reply['code'] === 'ok' && count($reply['data']) === ($this->raw ? 7 : 9) ? $reply['data'] : false;
+            }, 'all fixture processes');
+            $this->check(count($rows) === ($this->raw ? 7 : 9), '原生进程、Task、Crontab、Bridge 和自定义进程统一登记');
+            $this->wait(fn () => $this->http('/')[0] === 200, 'HTTP');
+            if ($this->raw) {
+                $this->check($this->http('/')[1] === 'raw request', '原始 request 接管不加载 Router');
+                $this->check(is_file($this->root . '/replaced-manager-start'), 'mainServerCreate 可覆盖 ManagerStart 默认回调');
+                $this->check(!isset($rows['easyswoole.manager']), '用户覆盖 ManagerStart 后不再执行默认登记');
+                $this->check(is_file($this->root . '/replaced-worker-start'), 'createServer 后可覆盖 WorkerStart 默认回调');
+                $this->check(!isset($rows['easyswoole.worker.0']), '用户 set 完整替换框架默认监控');
+            } elseif ($this->daemon) {
+                $this->check(str_contains($this->http('/')[1], 'EasySwoole'), '安装示例欢迎页');
+                $greeting = json_decode($this->http('/hello/world')[1], true, flags: JSON_THROW_ON_ERROR);
+                $this->check(($greeting['result']['greeting'] ?? null) === '你好，world', '安装示例路由接口');
+                $this->check($this->command([], 'http-document.php')['code'] === 0, '安装示例声明与文档生成');
+            } else {
+                $this->check(str_contains($this->http('/hello/world')[1], '"hello":"world"'), 'HTTP Annotation 路由参数');
+                $this->check(str_contains($this->http('/task')[1], '"value":"done"'), '真实 Task 同步投递');
+                foreach (['/failure', '/fileFailure'] as $path) {
+                    [$status, $body] = $this->http($path);
+                    $this->check($status === 500 && $body === 'Internal Server Error', $path . ' 异常响应不泄漏内容');
+                }
+                foreach (['/intercept' => 'intercepted', '/logicalEnd' => 'ended', '/chunk' => 'part-apart-b', '/download' => 'PRIVATE FILE CONTENT'] as $path => $expected) {
+                    [$status, $body] = $this->http($path);
+                    $this->check($status === 200 && $body === $expected, $path . ' 正确提交');
+                    $hooks = file_get_contents($this->root . '/http-hooks');
+                    $this->check(substr_count($hooks, "before:{$path}\n") === 1 && substr_count($hooks, "after:{$path}\n") === 1, $path . ' 前后钩子各执行一次');
+                }
+                [$status, $body] = $this->http('/handledFailure');
+                $this->check($status === 409 && $body === 'handled', '自定义全局异常处理');
+                [$status, $body] = $this->http('/afterFailure');
+                $this->check($status === 500 && $body === 'Internal Server Error', '结束钩子及异常处理器抛出仍收尾一次');
+                $this->http('/block');
+                $worker = $this->row($this->query('processInfo')['data'], 'easyswoole.worker.0');
+                $this->check($worker['maxHeartbeatDelayMs'] >= 150, '同步阻塞反映为心跳延迟');
+                if (!$this->daemon) { $this->exerciseManagement($description); }
+            }
+            $duplicate = $this->command(['server', 'start']);
+            $this->check($duplicate['code'] !== 0 && str_contains($duplicate['output'], 'already running'), '重复启动拒绝占用实例');
+            $this->check($this->description()['runId'] === $description['runId'], '重复启动不覆盖运行描述');
+            $this->check($this->command(['server', 'stop'])['code'] === 0, '独立 CLI 停止服务');
+            $this->wait(fn () => !is_file($this->descriptionPath()), 'master cleanup');
+            $this->check(!is_file($this->descriptionPath()), 'master 退出清理运行描述');
+            $events = file_get_contents($this->root . '/events');
+            $this->check(str_starts_with($events, "initialize\nmainServerCreate\nworkerStart:0\n"), '应用生命周期顺序保留');
+            $success = true;
+            echo ($this->daemon ? '守护模式' : ($this->raw ? '原始 request' : '默认 HTTP')) . "：{$this->assertions} 项验收通过\n";
+            return $this->assertions;
+        } finally {
+            $this->cleanupService();
+            if ($success) { $this->remove($this->root); }
+            else { fwrite(STDERR, '失败日志保留：' . $this->root . "\n"); }
+        }
+    }
+
+    private function exerciseManagement(array $description): void
+    {
+        $before = substr_count(file_get_contents($this->root . '/events'), "initialize\n");
+        foreach ([['server', 'status'], ['process', 'show'], ['task', 'show'], ['crontab', 'show'], ['http', 'check'], ['http', 'check', '--path=App/HttpController']] as $tokens) {
+            $result = $this->command($tokens);
+            $this->check($result['code'] === 0, implode(' ', $tokens));
+        }
+        $this->check(substr_count(file_get_contents($this->root . '/events'), "initialize\n") === $before, '运行管理与显式路径检查不重复应用初始化');
+        $document = $this->command([], 'http-document.php');
+        $this->check($document['code'] === 0 && is_file($this->root . '/http-document.html'), '声明检查与 HTML 文档生成: ' . $document['output']);
+        $tasks = $this->query('taskStatus')['data'];
+        $this->check($this->command(['task', 'reload', '--rolling', '--timeout=5'])['code'] === 0, 'Task 滚动重启');
+        foreach ($this->query('taskStatus')['data'] as $index => $task) {
+            $this->check($task['accepting'] && $task['generation'] > $tasks[$index]['generation'] && $task['pid'] !== $tasks[$index]['pid'], 'Task Worker 换代并接单');
+        }
+        $this->wait(fn () => isset($this->query('crontabInfo')['data']['demo']), 'Crontab state');
+        foreach ([['crontab', 'runJobNow', '--taskName=demo'], ['crontab', 'stop', '--taskName=demo'],
+            ['crontab', 'resumeAll'], ['crontab', 'stopAll'], ['crontab', 'resume', '--taskName=demo'], ['crontab', 'stop', '--taskName=demo'],
+            ['crontab', 'setCrontabRule', '--taskName=demo', '--taskRule=*/2 * * * *'], ['crontab', 'reload']] as $tokens) {
+            $result = $this->command($tokens);
+            $this->check($result['code'] === 0, implode(' ', $tokens) . ': ' . $result['output']);
+        }
+        $this->check(is_file($this->root . '/jobs'), 'Crontab 任务真实执行');
+        $this->wait(function (): bool {
+            $job = $this->query('crontabInfo')['data']['demo'] ?? null;
+            return $job !== null && $job['isStop'] === 1 && $job['taskRule'] === '*/2 * * * *';
+        }, 'Crontab replacement state');
+        $this->check(true, 'Crontab 重启保留暂停和规则');
+        $bridge = $this->row($this->query('processInfo')['data'], 'easyswoole.bridge');
+        $reply = $this->query('processTerminate', ['targets' => [$bridge], 'runId' => 'expired-run']);
+        $this->check($reply['code'] === 'error', '旧 runId 不能控制当前实例');
+        $this->check($this->command(['process', 'kill', '--pid=' . $bridge['pid']])['code'] === 0, 'Bridge 自身退出先回复受理');
+        $this->wait(function () use ($bridge): bool {
+            $current = $this->row($this->query('processInfo')['data'], 'easyswoole.bridge');
+            return $current['generation'] > $bridge['generation'] && $current['pid'] !== $bridge['pid'];
+        }, 'Bridge replacement');
+        $this->check($this->description()['runId'] === $description['runId'], 'Bridge 重启不删除运行描述');
+        $worker = $this->row($this->query('processInfo')['data'], 'easyswoole.worker.0');
+        $this->check($this->command(['server', 'reload'])['code'] === 0, '原生 Worker reload');
+        $this->wait(fn () => $this->row($this->query('processInfo')['data'], 'easyswoole.worker.0')['generation'] > $worker['generation'], 'native Worker replacement');
+        $this->check($this->description()['runId'] === $description['runId'], 'Worker 重启不删除运行描述');
+    }
+
+    private function command(array $tokens, string $script = 'easyswoole.php'): array
+    {
+        $process = proc_open([PHP_BINARY, $this->root . '/' . $script, ...$tokens],
+            [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $this->root);
+        foreach ($pipes as $pipe) { stream_set_blocking($pipe, false); }
+        $output = '';
+        $deadline = microtime(true) + 40;
+        do {
+            foreach ($pipes as $pipe) { $output .= stream_get_contents($pipe); }
+            // 回收已退出的前台服务，模拟正常 shell，防止测试父进程保留僵尸 PID。
+            if (is_resource($this->server)) { proc_get_status($this->server); }
+            $status = proc_get_status($process);
+            if (!$status['running']) { break; }
+            if (microtime(true) > $deadline) { proc_terminate($process, SIGKILL); throw new RuntimeException('CLI timed out: ' . implode(' ', $tokens)); }
+            usleep(5000);
+        } while (true);
+        foreach ($pipes as $pipe) { $output .= stream_get_contents($pipe); fclose($pipe); }
+        $closed = proc_close($process);
+        return ['code' => $status['exitcode'] >= 0 ? $status['exitcode'] : $closed, 'output' => $output];
+    }
+
+    private function query(string $action, array $arguments = []): array
+    {
+        $result = $this->command([$action, json_encode($arguments, JSON_THROW_ON_ERROR)], 'query.php');
+        if ($result['code'] !== 0) { throw new RuntimeException($result['output']); }
+        return json_decode($result['output'], true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    private function http(string $path): array
+    {
+        $body = @file_get_contents('http://127.0.0.1:' . $this->port . $path, false,
+            stream_context_create(['http' => ['ignore_errors' => true, 'timeout' => 3]]));
+        preg_match('/^HTTP\/\S+ (\d+)/', $http_response_header[0] ?? '', $match);
+        return [(int) ($match[1] ?? 0), $body];
+    }
+
+    private function row(array $rows, string $id): array
+    {
+        foreach ($rows as $row) { if ($row['processId'] === $id) { return $row; } }
+        throw new RuntimeException('missing process ' . $id);
+    }
+
+    private function check(bool $condition, string $message): void
+    {
+        if (!$condition) { throw new RuntimeException($message); }
+        $this->assertions++;
+    }
+
+    /** 测试中等待子进程启动；产品启动流程不增加就绪等待。 */
+    private function wait(callable $condition, string $message): mixed
+    {
+        $deadline = microtime(true) + 10;
+        do {
+            try { if ($result = $condition()) { return $result; } }
+            catch (RuntimeException) {}
+            usleep(50000);
+        } while (microtime(true) < $deadline);
+        throw new RuntimeException('timed out waiting for ' . $message);
+    }
+
+    private function descriptionPath(): string { return $this->root . '/.easyswoole/dev.json'; }
+    private function description(): array { return json_decode(file_get_contents($this->descriptionPath()), true, flags: JSON_THROW_ON_ERROR); }
+
+    private function cleanupService(): void
+    {
+        if (is_file($this->descriptionPath())) {
+            $pid = $this->description()['masterPid'];
+            \Swoole\Process::kill($pid, SIGTERM);
+        }
+        if (is_resource($this->server)) {
+            for ($i = 0; $i < 150 && proc_get_status($this->server)['running']; $i++) { usleep(20000); }
+            if (proc_get_status($this->server)['running']) { proc_terminate($this->server, SIGKILL); }
+            proc_close($this->server);
+        }
+    }
+
+    private function remove(string $path): void
+    {
+        if (is_link($path) || !is_dir($path)) { unlink($path); return; }
+        foreach (new DirectoryIterator($path) as $entry) { if (!$entry->isDot()) { $this->remove($entry->getPathname()); } }
+        rmdir($path);
+    }
+}
+
+$framework = dirname(__DIR__, 2);
+try {
+    $count = (new RuntimeIntegration($framework))->run();
+    $count += (new RuntimeIntegration($framework, daemon: true))->run();
+    $count += (new RuntimeIntegration($framework, raw: true))->run();
+    echo "共 {$count} 项真实进程验收通过\n";
+} catch (Throwable $error) {
+    fwrite(STDERR, $error . "\n");
+    exit(1);
+}

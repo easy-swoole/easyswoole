@@ -12,7 +12,6 @@ namespace EasySwoole\EasySwoole;
 use EasySwoole\Component\Singleton;
 use EasySwoole\Config\AbstractConfig;
 use EasySwoole\Config\SplArrayConfig;
-use EasySwoole\Utility\File;
 
 class Config
 {
@@ -105,8 +104,11 @@ class Config
     public function loadDir (string $dirPath, bool $merge = true):bool
     {
         if(is_dir($dirPath)){
-            $fileList = File::scanDirectory($dirPath);
-            foreach ($fileList['files'] as $filePath){
+            $files = [];
+            $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dirPath, \FilesystemIterator::SKIP_DOTS));
+            foreach ($iterator as $file) { if ($file->isFile()) { $files[] = $file->getPathname(); } }
+            sort($files, SORT_STRING);
+            foreach ($files as $filePath){
                  $this->loadFile($filePath,$merge);
             }
             return true;

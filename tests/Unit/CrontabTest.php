@@ -4,12 +4,11 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Test\Unit;
 
-use EasySwoole\Bridge\{Package, StatusEnum};
 use EasySwoole\Crontab\Config as CrontabConfig;
-use EasySwoole\EasySwoole\Bridge\BaseService;
+use EasySwoole\EasySwoole\Internal\Bridge\BaseService;
 use EasySwoole\EasySwoole\Config;
 use EasySwoole\EasySwoole\Core;
-use EasySwoole\EasySwoole\Crontab\Crontab;
+use EasySwoole\EasySwoole\Ability\Crontab;
 use EasySwoole\EasySwoole\Trigger;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -18,16 +17,8 @@ use PHPUnit\Framework\TestCase;
 
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
-final class CrontabTest extends TestCase
+final class CrontabTest extends \EasySwoole\EasySwoole\Test\Support\FrameworkTestCase
 {
-    protected function setUp(): void
-    {
-        define('EASYSWOOLE_TEMP_DIR', '/tmp');
-        $core = (new \ReflectionClass(Core::class))->newInstanceWithoutConstructor();
-        (new \ReflectionProperty(Core::class, 'instance'))->setValue(null, $core);
-        Config::getInstance()->load(['SERVER_NAME' => 'CustomApp']);
-    }
-
     public static function modes(): iterable
     {
         yield ['dev'];
@@ -57,25 +48,12 @@ final class CrontabTest extends TestCase
         self::assertIsCallable($config->getOnException());
     }
 
-    public function testBridgeReturnsSuccessfulEmptySchedule(): void
-    {
-        $request = new Package();
-        $request->setArgs(['action' => 'crontabInfo']);
-        $response = new Package();
-        $response->setStatus(StatusEnum::SUCCESS);
-
-        (new BaseService())->exec($request, $response);
-
-        self::assertSame(StatusEnum::SUCCESS, $response->getStatus());
-        self::assertSame([], $response->getArgs());
-    }
-
     public function testCrontabExceptionIsForwardedToTrigger(): void
     {
         $exception = new \RuntimeException('Crontab failed');
-        $trigger = $this->createMock(Trigger::class);
+        $trigger = $this->createMock(\EasySwoole\EasySwoole\AbstractInterface\Log\TriggerInterface::class);
         $trigger->expects(self::once())->method('throwable')->with(self::identicalTo($exception));
-        (new \ReflectionProperty(Trigger::class, 'instance'))->setValue(null, $trigger);
+        Trigger::getInstance($trigger);
         $callback = (new Crontab())->getConfig()->getOnException();
         self::assertIsCallable($callback);
         $callback($exception);

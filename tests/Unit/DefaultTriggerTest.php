@@ -12,25 +12,14 @@ use EasySwoole\EasySwoole\Utility\DefaultTrigger;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
+#[\PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses]
+#[\PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
 final class DefaultTriggerTest extends TestCase
 {
-    private mixed $previousLogger;
-
-    protected function setUp(): void
-    {
-        $this->previousLogger = (new \ReflectionProperty(Logger::class, 'instance'))->getValue();
-    }
-
-    protected function tearDown(): void
-    {
-        (new \ReflectionProperty(Logger::class, 'instance'))->setValue(null, $this->previousLogger);
-    }
-
     private function installLogger(LoggerInterface $handler): void
     {
-        $logger = new Logger($handler);
+        $logger = Logger::getInstance($handler);
         $logger->displayConsole(false);
-        (new \ReflectionProperty(Logger::class, 'instance'))->setValue(null, $logger);
     }
 
     public static function errorLevels(): iterable

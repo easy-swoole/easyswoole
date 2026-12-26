@@ -1,0 +1,85 @@
+<?php
+
+declare(strict_types=1);
+
+namespace EasySwoole\EasySwoole;
+
+use EasySwoole\EasySwoole\Ability\Crontab;
+use EasySwoole\EasySwoole\Ability\ProcessRegistry;
+use EasySwoole\EasySwoole\Runtime\EventRegister;
+use EasySwoole\Process\{AbstractProcess, ProcessConfig};
+
+final class RuntimeTestProcess extends AbstractProcess
+{
+    protected function run(mixed $argument): void
+    {
+        \Swoole\Timer::tick(100, static function (): void {});
+    }
+}
+
+final class RuntimeTestJob implements \EasySwoole\Crontab\JobInterface
+{
+    public function jobName(): string { return 'demo'; }
+    public function crontabRule(): string { return '* * * * *'; }
+    public function run(): mixed
+    {
+        file_put_contents(RUNNING_ROOT . '/jobs', "run\n", FILE_APPEND);
+        return 'done';
+    }
+    public function onException(\Throwable $error): void { throw $error; }
+}
+
+final class RuntimeTestTask implements \EasySwoole\Task\AbstractInterface\TaskInterface
+{
+    public function run(int $taskId, int $workerIndex): mixed { return ['worker' => $workerIndex, 'value' => 'done']; }
+    public function onException(\Throwable $error, int $taskId, int $workerIndex): mixed { throw $error; }
+}
+
+final class EasySwooleEvent implements \EasySwoole\EasySwoole\AbstractInterface\Event
+{
+    public static function initialize()
+    {
+        file_put_contents(RUNNING_ROOT . '/events', "initialize\n", FILE_APPEND);
+        $config = (new ProcessConfig('runtime.custom'))
+            ->setProcessName('Runtime.custom')->setProcessGroup('Runtime.custom');
+        ProcessRegistry::getInstance()->addProcess(new RuntimeTestProcess($config));
+        Crontab::getInstance()->register(new RuntimeTestJob());
+        $di = \EasySwoole\Component\Container\Di::getInstance();
+        $di->set(SysConst::HTTP_GLOBAL_ON_REQUEST, static function ($request, $response): bool {
+            $path = $request->getUri()->getPath();
+            file_put_contents(RUNNING_ROOT . '/http-hooks', "before:{$path}\n", FILE_APPEND);
+            if ($path === '/intercept') {
+                $response->write('intercepted');
+                $response->end();
+                return false;
+            }
+            return true;
+        });
+        $di->set(SysConst::HTTP_GLOBAL_AFTER_REQUEST, static function ($request, $response): void {
+            $path = $request->getUri()->getPath();
+            file_put_contents(RUNNING_ROOT . '/http-hooks', "after:{$path}\n", FILE_APPEND);
+            if ($path === '/afterFailure') { throw new \RuntimeException('after request failed'); }
+        });
+        $di->set(SysConst::HTTP_EXCEPTION_HANDLER, static function ($error, $request, $response): void {
+            if ($request->getUri()->getPath() === '/handledFailure') {
+                $response->withStatus(409)->write('handled');
+                return;
+            }
+            throw new \RuntimeException('exception handler failed', previous: $error);
+        });
+
+    }
+
+    public static function mainServerCreate(EventRegister $register)
+    {
+        file_put_contents(RUNNING_ROOT . '/events', "mainServerCreate\n", FILE_APPEND);
+        if (Config::getInstance()->getConf('TEST_REPLACE_EVENTS')) {
+            $register->set(EventRegister::onManagerStart, static function (): void {
+                file_put_contents(RUNNING_ROOT . '/replaced-manager-start', 'yes');
+            });
+        }
+        $register->add(EventRegister::onWorkerStart, static function ($server, int $workerId): void {
+            file_put_contents(RUNNING_ROOT . '/events', "workerStart:{$workerId}\n", FILE_APPEND);
+        });
+    }
+}

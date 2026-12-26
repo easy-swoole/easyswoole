@@ -8,8 +8,8 @@ use EasySwoole\Command\Application;
 use EasySwoole\Command\Contracts\CommandInterface;
 use EasySwoole\Command\Input\InputParser;
 use EasySwoole\Command\Input\InputBinder;
-use EasySwoole\EasySwoole\Command\DefaultCommandProvider;
-use EasySwoole\EasySwoole\Command\CommandRunner;
+use EasySwoole\EasySwoole\Internal\Command\DefaultCommandProvider;
+use EasySwoole\EasySwoole\Ability\CommandRunner;
 use PHPUnit\Framework\TestCase;
 
 final class DefaultCommandTest extends TestCase
@@ -20,7 +20,7 @@ final class DefaultCommandTest extends TestCase
         $expected = ['install', 'server start', 'server stop', 'server reload', 'server status',
             'process show', 'process kill', 'task show', 'task reload', 'crontab show', 'crontab stop',
             'crontab stopAll', 'crontab resume', 'crontab resumeAll', 'crontab runJobNow',
-            'crontab setCrontabRule', 'crontab reload'];
+            'crontab setCrontabRule', 'crontab reload', 'http check'];
         $actual = [];
         foreach ($app->registry()->definitions() as $definition) {
             if (!$definition->hasActions()) { $actual[] = $definition->name; }
@@ -104,8 +104,8 @@ final class DefaultCommandTest extends TestCase
     public function testWrongOperationHandlerCannotBeInjectedIntoAnotherAction(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        new \EasySwoole\EasySwoole\Command\DefaultCommand\ServerCommand([
-            'start' => new \EasySwoole\EasySwoole\Command\DefaultCommand\ServerStopAction(),
+        new \EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerCommand([
+            'start' => new \EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerStopAction(),
         ]);
     }
 }

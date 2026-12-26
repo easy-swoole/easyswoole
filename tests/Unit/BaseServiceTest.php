@@ -4,98 +4,91 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Test\Unit;
 
-use EasySwoole\Bridge\Package;
-use EasySwoole\Bridge\StatusEnum;
-use EasySwoole\EasySwoole\Bridge\BaseService;
-use EasySwoole\EasySwoole\Task\TaskManager;
-use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
+use EasySwoole\EasySwoole\Internal\Bridge\BaseService;
+use EasySwoole\EasySwoole\Ability\Crontab;
+use EasySwoole\EasySwoole\Ability\ProcessRegistry;
+use EasySwoole\EasySwoole\Ability\TaskManager;
+use EasySwoole\EasySwoole\Test\Support\FrameworkTestCase;
+use PHPUnit\Framework\Attributes\{RunTestsInSeparateProcesses, PreserveGlobalState};
 
-final class BaseServiceTest extends TestCase
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
+final class BaseServiceTest extends FrameworkTestCase
 {
-    public static function managementActions(): iterable
+    public function testChangedProcessGenerationIsRejectedBeforeSignalling(): void
     {
-        foreach (['serverStatus', 'processInfo', 'taskStatus', 'taskWorkerPidList', 'crontabInfo', 'stopCrontabRule', 'stopAllCrontabRule',
-            'resumeCrontabRule', 'resumeAllCrontabRule', 'runCrontabJobNow', 'setCrontabRule'] as $action) {
-            yield $action => [$action];
-        }
-    }
-
-    #[DataProvider('managementActions')]
-    public function testManagementActionsRemainDispatchable(string $action): void
-    {
-        // Stub the process/socket boundary while exercising reflection-based dispatch.
-        $command = new class extends BaseService {
-            public array $calls = [];
-            public function serverStatus(Package $request, Package $responsePackage): void { $this->calls[] = [__FUNCTION__, $request, $responsePackage]; }
-            public function processInfo(Package $request, Package $responsePackage): void { $this->calls[] = [__FUNCTION__, $request, $responsePackage]; }
-            public function taskStatus(Package $request, Package $responsePackage): void { $this->calls[] = [__FUNCTION__, $request, $responsePackage]; }
-            public function taskWorkerPidList(Package $request, Package $responsePackage): void { $this->calls[] = [__FUNCTION__, $request, $responsePackage]; }
-            public function crontabInfo(Package $request, Package $responsePackage): void { $this->calls[] = [__FUNCTION__, $request, $responsePackage]; }
-            public function stopCrontabRule(Package $request, Package $responsePackage): void { $this->calls[] = [__FUNCTION__, $request, $responsePackage]; }
-            public function stopAllCrontabRule(Package $request, Package $responsePackage): void { $this->calls[] = [__FUNCTION__, $request, $responsePackage]; }
-            public function resumeCrontabRule(Package $request, Package $responsePackage): void { $this->calls[] = [__FUNCTION__, $request, $responsePackage]; }
-            public function resumeAllCrontabRule(Package $request, Package $responsePackage): void { $this->calls[] = [__FUNCTION__, $request, $responsePackage]; }
-            public function runCrontabJobNow(Package $request, Package $responsePackage): void { $this->calls[] = [__FUNCTION__, $request, $responsePackage]; }
-            public function setCrontabRule(Package $request, Package $responsePackage): void { $this->calls[] = [__FUNCTION__, $request, $responsePackage]; }
+        $registry = new ProcessRegistry();
+        $registry->registerCurrent('test.worker', 'test.worker', 'test');
+        $server = new \Swoole\Server('127.0.0.1', 0, SWOOLE_BASE);
+        $service = new class($registry, $server, new TaskManager(), new Crontab()) extends BaseService {
+            public array $signals = [];
+            protected function signal(int $pid, int $signal): bool { $this->signals[] = [$pid, $signal]; return true; }
         };
-        $request = new Package();
-        $request->setArgs(['action' => $action, 'taskName' => 'example']);
-        $response = new Package();
-        $response->setStatus(StatusEnum::SUCCESS);
-        $command->exec($request, $response);
-        self::assertSame([[$action, $request, $response]], $command->calls);
-        self::assertSame(StatusEnum::SUCCESS, $response->getStatus());
+        $reply = $service->dispatch('processTerminate', ['targets' => [['processId' => 'test.worker', 'pid' => getmypid(), 'generation' => 2]]]);
+        self::assertFalse($reply->isSuccess());
+        self::assertSame([], $service->signals);
+        self::assertSame('process has exited or changed', $reply->data[0]['message']);
+        self::assertFalse($service->dispatch('__construct')->isSuccess());
     }
 
-    public static function taskWorkerStatuses(): iterable
+    public function testBatchCrontabActionsUsePublicMethodsAndKeepPerTargetResults(): void
     {
-        yield 'no workers' => [[], []];
-        yield 'one worker' => [[[ 'pid' => 1234, 'accepting' => 1, 'running' => 0 ]], [1234]];
-        yield 'multiple nonconsecutive indexes' => [
-            [0 => ['pid' => 1234, 'accepting' => 1], 3 => ['pid' => 5678, 'accepting' => 1]],
-            [1234, 5678],
-        ];
-        yield 'draining worker remains visible' => [
-            [['pid' => 1234, 'accepting' => 0, 'running' => 1]], [1234],
-        ];
+        $cron = new Crontab();
+        $job = new class implements \EasySwoole\Crontab\JobInterface {
+            public function jobName(): string { return 'one'; }
+            public function crontabRule(): string { return '* * * * *'; }
+            public function run(): mixed { return null; }
+            public function onException(\Throwable $error): void {}
+        };
+        $cron->register($job);
+        $cron->schedulerTable()->set('one', ['taskName' => 'one', 'taskRule' => '* * * * *']);
+        $service = new BaseService(new ProcessRegistry(), new \Swoole\Server('127.0.0.1', 0, SWOOLE_BASE), new TaskManager(), $cron);
+        $reply = $service->dispatch('stopCrontabRule', ['taskNames' => ['one', 'missing']]);
+        self::assertFalse($reply->isSuccess());
+        self::assertSame('ok', $reply->data['one']['code']);
+        self::assertSame('error', $reply->data['missing']['code']);
+        self::assertSame(1, $cron->schedulerTable()->get('one', 'needRestJobTimer'));
+        self::assertSame(0, $cron->schedulerTable()->get('one', 'taskNextRunTime'));
     }
 
-    #[DataProvider('taskWorkerStatuses')]
-    public function testTaskWorkerPidListUsesRunningTaskManager(array $status, array $expected): void
+    public function testBridgeTerminationIsDeferredUntilReplyAndRechecksGeneration(): void
     {
-        $property = new \ReflectionProperty(TaskManager::class, 'instance');
-        $previous = $property->getValue();
-        $manager = $this->createMock(TaskManager::class);
-        $manager->expects(self::once())->method('status')->willReturn($status);
-        $property->setValue(null, $manager);
-        try {
-            $request = new Package();
-            $request->setArgs(['action' => 'taskWorkerPidList']);
-            $response = new Package();
-            $response->setStatus(StatusEnum::SUCCESS);
-            (new BaseService())->exec($request, $response);
-            self::assertSame(StatusEnum::SUCCESS, $response->getStatus());
-            self::assertSame($expected, $response->getArgs());
-        } finally {
-            $property->setValue(null, $previous);
-        }
+        $target = ['processId' => 'easyswoole.bridge', 'pid' => getmypid(), 'generation' => 1];
+        $registry = $this->createMock(ProcessRegistry::class);
+        $registry->expects(self::exactly(3))->method('getProcessInfo')->with('easyswoole.bridge')
+            ->willReturnOnConsecutiveCalls($target, $target, array_replace($target, ['generation' => 2]));
+        $service = new class($registry, new \Swoole\Server('127.0.0.1', 0, SWOOLE_BASE), new TaskManager(), new Crontab()) extends BaseService {
+            public array $signals = [];
+            protected function signal(int $pid, int $signal): bool { $this->signals[] = [$pid, $signal]; return true; }
+        };
+        $reply = $service->dispatch('processTerminate', ['targets' => [$target]]);
+        self::assertTrue($reply->isSuccess());
+        self::assertSame([], $service->signals);
+        $service->afterReply($reply);
+        self::assertSame([[getmypid(), SIGTERM]], $service->signals);
+
+        $service->afterReply($reply);
+        self::assertCount(1, $service->signals);
     }
 
-    public function testTaskStatusReturnsSharedWorkerRows(): void
+    public function testBatchReloadCannotInterruptAnOngoingRollingStep(): void
     {
-        $property = new \ReflectionProperty(TaskManager::class, 'instance');
-        $previous = $property->getValue();
-        $rows = [0 => ['pid' => 123, 'accepting' => 0, 'running' => 1, 'success' => 4, 'fail' => 2]];
-        $manager = $this->createMock(TaskManager::class);
-        $manager->expects(self::once())->method('status')->willReturn($rows);
-        $property->setValue(null, $manager);
-        try {
-            $request = new Package(); $request->setArgs(['action' => 'taskStatus']);
-            $response = new Package(); $response->setStatus(StatusEnum::SUCCESS);
-            (new BaseService())->exec($request, $response);
-            self::assertSame($rows, $response->getArgs());
-        } finally { $property->setValue(null, $previous); }
+        $config = new \EasySwoole\Task\Config();
+        $config->setServerName('test');
+        $task = $this->createStub(TaskManager::class);
+        $task->method('getConfig')->willReturn($config);
+        $task->method('status')->willReturn([0 => ['pid' => 1001, 'accepting' => 1], 1 => ['pid' => 1002, 'accepting' => 1]]);
+        $registry = $this->createStub(ProcessRegistry::class);
+        $registry->method('getProcessInfo')->willReturn(['processId' => 'test.TaskWorker.0', 'pid' => 1001, 'generation' => 1]);
+        $service = new class($registry, new \Swoole\Server('127.0.0.1', 0, SWOOLE_BASE), $task, new Crontab()) extends BaseService {
+            public int $signals = 0;
+            protected function signal(int $pid, int $signal): bool { $this->signals++; return true; }
+        };
+        self::assertTrue($service->dispatch('taskReload', ['rolling' => true, 'index' => 0, 'pid' => 1001, 'generation' => 1])->isSuccess());
+        $reply = $service->dispatch('taskReload');
+        self::assertFalse($reply->isSuccess());
+        self::assertStringContainsString('still in progress', $reply->message);
+        self::assertSame(1, $service->signals);
     }
 
 }

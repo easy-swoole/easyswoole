@@ -6,7 +6,7 @@ namespace EasySwoole\EasySwoole\Test\Unit;
 
 use EasySwoole\EasySwoole\Config;
 use EasySwoole\EasySwoole\Core;
-use EasySwoole\EasySwoole\Task\TaskManager;
+use EasySwoole\EasySwoole\Ability\TaskManager;
 use EasySwoole\EasySwoole\Trigger;
 use EasySwoole\Task\Config as TaskConfig;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -16,16 +16,8 @@ use PHPUnit\Framework\TestCase;
 
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
-final class TaskManagerTest extends TestCase
+final class TaskManagerTest extends \EasySwoole\EasySwoole\Test\Support\FrameworkTestCase
 {
-    protected function setUp(): void
-    {
-        define('EASYSWOOLE_TEMP_DIR', '/tmp');
-        $core = (new \ReflectionClass(Core::class))->newInstanceWithoutConstructor();
-        (new \ReflectionProperty(Core::class, 'instance'))->setValue(null, $core);
-        Config::getInstance()->load(['SERVER_NAME' => 'CustomApp']);
-    }
-
     public static function modes(): iterable
     {
         yield ['dev'];
@@ -76,9 +68,9 @@ final class TaskManagerTest extends TestCase
     public function testTaskExceptionIsForwardedToTrigger(): void
     {
         $exception = new \RuntimeException('Task failed');
-        $trigger = $this->createMock(Trigger::class);
+        $trigger = $this->createMock(\EasySwoole\EasySwoole\AbstractInterface\Log\TriggerInterface::class);
         $trigger->expects(self::once())->method('throwable')->with(self::identicalTo($exception));
-        (new \ReflectionProperty(Trigger::class, 'instance'))->setValue(null, $trigger);
+        Trigger::getInstance($trigger);
         $callback = (new TaskManager())->getConfig()->getOnException();
         self::assertIsCallable($callback);
         $callback($exception);

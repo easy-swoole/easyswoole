@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Test\Unit;
 
-use EasySwoole\Component\Di;
-use EasySwoole\EasySwoole\Command\CommandRunner;
+use EasySwoole\Component\Container\Di;
+use EasySwoole\EasySwoole\Ability\CommandRunner;
 use EasySwoole\EasySwoole\Config;
 use EasySwoole\EasySwoole\Core;
 use EasySwoole\EasySwoole\SysConst;
@@ -28,11 +28,10 @@ final class CommandBootstrapTest extends FilesystemTestCase
         yield '项目入口模板' => ['src/Resource/easyswoole'];
     }
 
-    #[DataProvider('entrypoints')]
-    public function testMissingAutoloaderUsesStderrAndExitsWithFailure(string $source): void
+    public function testMissingAutoloaderUsesStderrAndExitsWithFailure(): void
     {
         $entrypoint = $this->directory . '/easyswoole.php';
-        self::assertTrue(copy(dirname(__DIR__, 2) . '/' . $source, $entrypoint));
+        self::assertTrue(copy(dirname(__DIR__, 2) . '/bin/easyswoole.php', $entrypoint));
         $process = proc_open(
             [PHP_BINARY, $entrypoint, '--help'],
             [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
@@ -56,6 +55,7 @@ final class CommandBootstrapTest extends FilesystemTestCase
         $entry = $this->directory . '/entry.php';
         copy(dirname(__DIR__, 2) . '/' . $source, $entry);
         mkdir(RUNNING_ROOT . '/vendor');
+        $this->createComposerProxy();
         mkdir(EASYSWOOLE_ROOT . '/App');
         $autoload = var_export(dirname(__DIR__, 2) . '/vendor/autoload.php', true);
         $this->fixture('runtime/vendor/autoload.php', "<?php require $autoload;");
@@ -76,6 +76,40 @@ final class CommandBootstrapTest extends FilesystemTestCase
         fclose($pipes[1]);
         self::assertSame(0, proc_close($process), $output);
         self::assertStringContainsString(realpath(EASYSWOOLE_ROOT . '/App/LauncherProbe.php') . PHP_EOL, $output);
+    }
+
+    #[DataProvider('entrypoints')]
+    public function testEntriesResolveProjectAndForwardArgumentsFromAnotherWorkingDirectory(string $source): void
+    {
+        mkdir($this->directory . '/vendor');
+        $autoload = var_export(dirname(__DIR__, 2) . '/vendor/autoload.php', true);
+        $this->fixture('vendor/autoload.php', "<?php return require {$autoload};");
+        $this->createComposerProxy();
+        copy(dirname(__DIR__, 2) . '/src/Resource/easyswoole', $this->directory . '/easyswoole.php');
+        $this->fixture('bootstrap.php', '<?php echo EASYSWOOLE_ROOT, PHP_EOL, RUNNING_ROOT, PHP_EOL;');
+        $entry = $source === 'bin/easyswoole.php'
+            ? $this->directory . '/vendor/bin/easyswoole.php' : $this->directory . '/easyswoole.php';
+
+        foreach ([['--help', 0], ['--unknown', 2]] as [$option, $expectedExit]) {
+            $process = proc_open([PHP_BINARY, $entry, 'server', $option],
+                [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, sys_get_temp_dir());
+            self::assertIsResource($process);
+            $output = stream_get_contents($pipes[1]);
+            fclose($pipes[1]);
+            self::assertSame($expectedExit, proc_close($process), $output);
+            self::assertStringStartsWith(realpath($this->directory) . PHP_EOL . realpath($this->directory) . PHP_EOL, $output);
+            if ($option === '--help') { self::assertStringContainsString('start', $output); }
+        }
+    }
+
+    /** 模拟 Composer 在消费项目生成的代理，测试使用仓库内已安装的依赖。 */
+    private function createComposerProxy(): void
+    {
+        mkdir($this->directory . '/vendor/bin', 0700, true);
+        $binary = var_export(dirname(__DIR__, 2) . '/bin/easyswoole.php', true);
+        $this->fixture('vendor/bin/easyswoole.php', "<?php\n"
+            . "\$GLOBALS['_composer_autoload_path'] = __DIR__ . '/../autoload.php';\n"
+            . "require {$binary};\n");
     }
 
     public static function projectFiles(): iterable
@@ -104,7 +138,7 @@ final class CommandBootstrapTest extends FilesystemTestCase
             $this->fixture($root . '/produce.php', '<?php return ["source" => __FILE__];');
         }
 
-        // PHPUnit removes the temporary log directory before PHP runs shutdown callbacks.
+        // PHPUnit 在 PHP 退出回调执行前清理临时日志目录。
         Di::getInstance()->set(SysConst::SHUTDOWN_FUNCTION, static function (): void {});
         (new Core())->initialize('produce');
         restore_error_handler();
@@ -125,7 +159,7 @@ final class CommandBootstrapTest extends FilesystemTestCase
     {
         $result = (new CommandRunner())->dispatch(['server', 'status']);
         self::assertSame(1, $result->exitCode);
-        self::assertStringContainsString('EasySwooleEvent.php', $result->message);
+        self::assertStringContainsString('runtime information is unavailable', $result->message);
     }
 
     public function testMissingConfigReturnsExecutionFailure(): void
@@ -133,6 +167,38 @@ final class CommandBootstrapTest extends FilesystemTestCase
         $this->fixture('runtime/EasySwooleEvent.php', '<?php');
         $result = (new CommandRunner())->dispatch(['server', 'status', '--mode=missing']);
         self::assertSame(1, $result->exitCode);
-        self::assertStringContainsString('missing.php', $result->message);
+        self::assertStringContainsString('runtime information is unavailable for mode missing', $result->message);
     }
+    public static function controllerDeclarations(): iterable
+    {
+        yield '有效声明' => ['public function index(): void {}', 0];
+        yield '无效的静态 API' => ['public static function index(): void {}', 1];
+    }
+
+    #[DataProvider('controllerDeclarations')]
+    public function testHttpCheckUsesConventionWithoutLoadingApplication(string $method, int $exitCode): void
+    {
+        mkdir(EASYSWOOLE_ROOT . '/App/HttpController', 0700, true);
+        $this->fixture('app/App/HttpController/ConventionProbe.php', '<?php namespace App\HttpController;'
+            . ' class ConventionProbe extends \EasySwoole\HttpAnnotation\AnnotationController {'
+            . ' #[\EasySwoole\HttpAnnotation\Attributes\Api] ' . $method . ' }');
+        $loader = new \Composer\Autoload\ClassLoader();
+        $loader->setPsr4('App\\', EASYSWOOLE_ROOT . '/App');
+        $loader->register(true);
+        try {
+            $result = (new CommandRunner())->dispatch(['http', 'check', '--mode=missing']);
+            self::assertSame($exitCode, $result->exitCode, $result->message);
+            // 确认控制器实际参与检查，避免空扫描被误认为通过。
+            self::assertTrue(class_exists(\App\HttpController\ConventionProbe::class, false));
+            self::assertFalse(class_exists(\EasySwoole\EasySwoole\EasySwooleEvent::class, false));
+            self::assertDirectoryDoesNotExist(RUNNING_ROOT . '/Temp');
+            self::assertDirectoryDoesNotExist(RUNNING_ROOT . '/Log');
+            if ($exitCode === 0) {
+                self::assertSame(EASYSWOOLE_ROOT . '/App/HttpController', $result->data['path']);
+            } else {
+                self::assertStringContainsString('Invalid Api method', $result->message);
+            }
+        } finally { $loader->unregister(); }
+    }
+
 }

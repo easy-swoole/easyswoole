@@ -9,11 +9,9 @@
 namespace EasySwoole\EasySwoole;
 
 
-use EasySwoole\Component\Event;
 use EasySwoole\Component\Singleton;
 use EasySwoole\EasySwoole\AbstractInterface\Log\TriggerInterface;
 use EasySwoole\EasySwoole\AbstractInterface\Log\TriggerLocation;
-use EasySwoole\EasySwoole\Utility\DefaultTrigger;
 
 class Trigger
 {

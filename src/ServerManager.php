@@ -10,7 +10,7 @@ namespace EasySwoole\EasySwoole;
 
 
 use EasySwoole\Component\Singleton;
-use EasySwoole\EasySwoole\Swoole\EventRegister;
+use EasySwoole\EasySwoole\Runtime\EventRegister;
 use Swoole\Server;
 use Swoole\WebSocket\Server as WebSocketServer;
 use Swoole\Http\Server as HttpServer;
@@ -106,32 +106,21 @@ class ServerManager
 
     function start()
     {
-        //注册主服务事件回调
-        $events = $this->getEventRegister()->all();
-        foreach ($events as $event => $callback){
-            $this->getSwooleServer()->on($event, function (...$args) use ($callback) {
-                foreach ($callback as $item) {
-                    call_user_func($item,...$args);
-                }
+        // 直接绑定最终列表，不额外区分框架内部事件与用户事件。
+        foreach ($this->getEventRegister()->all() as $event => $callbacks) {
+            $this->getSwooleServer()->on($event, static function (...$args) use ($callbacks): void {
+                foreach ($callbacks as $callback) { $callback(...$args); }
             });
         }
-        //注册子服务的事件回调
-        foreach ($this->subServer as $serverName => $subPort ){
-            $events = $this->subServerRegister[$serverName]['eventRegister']->all();
-            foreach ($events as $event => $callback){
-                $subPort->on($event, function (...$args) use ($callback) {
-                    foreach ($callback as $item) {
-                        call_user_func($item,...$args);
-                    }
+        foreach ($this->subServer as $serverName => $subPort) {
+            foreach ($this->subServerRegister[$serverName]['eventRegister']->all() as $event => $callbacks) {
+                $subPort->on($event, static function (...$args) use ($callbacks): void {
+                    foreach ($callbacks as $callback) { $callback(...$args); }
                 });
             }
         }
-
         $this->isStart = true;
-        if(isset($this->getSwooleServer()->setting['daemonize']) && $this->getSwooleServer()->setting['daemonize']){
-            $this->daemonize = true;
-        }
-
+        $this->daemonize = !empty($this->getSwooleServer()->setting['daemonize']);
         $this->getSwooleServer()->start();
     }
 
