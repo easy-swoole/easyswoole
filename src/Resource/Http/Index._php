@@ -28,6 +28,14 @@ class Index extends AnnotationController
         $this->writeJson(200, ['greeting' => '你好，' . $who]);
     }
 
+    // 示例控制器未找到 action 时展示框架自带的 404 页面。
+    protected function actionNotFound(?string $action): void
+    {
+        $directory = dirname((new ReflectionClass(Core::class))->getFileName());
+        $this->response()->withStatus(404)->withHeader('Content-Type', 'text/html;charset=utf-8');
+        $this->response()->write(file_get_contents($directory . '/Resource/Http/404.html'));
+    }
+
     protected function onException(Throwable $error): void
     {
         if ($error instanceof ParamValidateFail) {

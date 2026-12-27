@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Internal\Bridge;
 
+use EasySwoole\EasySwoole\Internal\Deadline;
 use LengthException;
 use RuntimeException;
 use Swoole\Coroutine\Socket;
@@ -14,33 +15,36 @@ final class Protocol
 {
     public const MAX_BYTES = 4 * 1024 * 1024;
 
-    public static function remaining(float $deadline): float
-    {
-        $remaining = $deadline - hrtime(true) / 1e9;
-        if ($remaining <= 0) { throw new RuntimeException('Bridge request timeout'); }
-        return $remaining;
-    }
-
-    public static function send(Socket $socket, array $data, float $deadline, int $maxBytes = self::MAX_BYTES): void
+    public static function send(Socket $socket, array $data, Deadline $deadline, int $maxBytes = self::MAX_BYTES): void
     {
         $json = json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        if (strlen($json) > $maxBytes) { throw new LengthException('Bridge packet is too large'); }
+        if (strlen($json) > $maxBytes) {
+            throw new LengthException('Bridge packet is too large');
+        }
         $packet = pack('N', strlen($json)) . $json;
-        if ($socket->sendAll($packet, self::remaining($deadline)) !== strlen($packet)) {
+        if ($socket->sendAll($packet, $deadline->remaining()) !== strlen($packet)) {
             throw new RuntimeException('cannot send complete Bridge packet: ' . $socket->errMsg);
         }
     }
 
-    public static function receive(Socket $socket, float $deadline, int $maxBytes = self::MAX_BYTES): array
+    public static function receive(Socket $socket, Deadline $deadline, int $maxBytes = self::MAX_BYTES): array
     {
-        $header = $socket->recvAll(4, self::remaining($deadline));
-        if ($header === false || strlen($header) !== 4) { throw new RuntimeException('cannot read Bridge packet header'); }
+        $header = $socket->recvAll(4, $deadline->remaining());
+        if ($header === false || strlen($header) !== 4) {
+            throw new RuntimeException('cannot read Bridge packet header');
+        }
         $length = unpack('Nlength', $header)['length'];
-        if ($length <= 0 || $length > $maxBytes) { throw new LengthException('invalid Bridge packet length'); }
-        $json = $socket->recvAll($length, self::remaining($deadline));
-        if ($json === false || strlen($json) !== $length) { throw new RuntimeException('incomplete Bridge packet'); }
+        if ($length <= 0 || $length > $maxBytes) {
+            throw new LengthException('invalid Bridge packet length');
+        }
+        $json = $socket->recvAll($length, $deadline->remaining());
+        if ($json === false || strlen($json) !== $length) {
+            throw new RuntimeException('incomplete Bridge packet');
+        }
         $data = json_decode($json, true, flags: JSON_THROW_ON_ERROR);
-        if (!is_array($data)) { throw new UnexpectedValueException('invalid Bridge packet'); }
+        if (!is_array($data)) {
+            throw new UnexpectedValueException('invalid Bridge packet');
+        }
         return $data;
     }
 }

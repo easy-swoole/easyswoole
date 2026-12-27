@@ -5,7 +5,6 @@ namespace EasySwoole\EasySwoole\Utility;
 use EasySwoole\Command\Console\Color;
 use EasySwoole\EasySwoole\AbstractInterface\Log\LoggerInterface;
 use EasySwoole\EasySwoole\AbstractInterface\Log\LogLevelEnum;
-use EasySwoole\EasySwoole\Config;
 use EasySwoole\EasySwoole\ServerManager;
 
 class DefaultLogger implements LoggerInterface

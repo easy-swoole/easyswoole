@@ -9,10 +9,7 @@ use EasySwoole\Command\Contracts\CommandInterface;
 use EasySwoole\Command\Input\InputBinder;
 use EasySwoole\Command\Input\InputParser;
 use EasySwoole\EasySwoole\Ability\CommandRunner;
-use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerCommand;
-use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerStopAction;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommandProvider;
-use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 
 final class DefaultCommandTest extends TestCase
@@ -23,7 +20,7 @@ final class DefaultCommandTest extends TestCase
         $expected = ['install', 'server start', 'server stop', 'server reload', 'server status',
             'process show', 'process kill', 'task show', 'task reload', 'crontab show', 'crontab stop',
             'crontab stopAll', 'crontab resume', 'crontab resumeAll', 'crontab runJobNow',
-            'crontab setCrontabRule', 'crontab reload', 'http check'];
+            'crontab setCrontabRule', 'crontab reload'];
         $actual = [];
         foreach ($app->registry()->definitions() as $definition) {
             if (!$definition->hasActions()) { $actual[] = $definition->name; }
@@ -38,6 +35,22 @@ final class DefaultCommandTest extends TestCase
                 self::assertNotSame('', $action->summary());
             }
         }
+    }
+
+    public function testHttpGroupIsNotRegisteredOrShownInHelp(): void
+    {
+        $app = new class extends CommandRunner {
+            public int $initializations = 0;
+            protected function initializeRuntime(?string $mode): void { ++$this->initializations; }
+        };
+        self::assertArrayNotHasKey('http', $app->registry()->definitions());
+        self::assertStringNotContainsString('HTTP declaration tools', $app->dispatch([])->message);
+        foreach ([['http'], ['http', 'check'], ['http', '--help']] as $argv) {
+            $result = $app->dispatch($argv);
+            self::assertSame(2, $result->exitCode);
+            self::assertStringContainsString('unknown command: http', $result->message);
+        }
+        self::assertSame(0, $app->initializations);
     }
 
     public function testHelpAndInvalidInputDoNotInitializeFramework(): void
@@ -104,11 +117,26 @@ final class DefaultCommandTest extends TestCase
         self::assertSame(0, $app->initializations);
     }
 
-    public function testWrongOperationHandlerCannotBeInjectedIntoAnotherAction(): void
+    public function testEveryGroupShowsEmptyActionHelpWithoutCreatingItsCommand(): void
     {
-        $this->expectException(InvalidArgumentException::class);
-        new ServerCommand([
-            'start' => new ServerStopAction(),
-        ]);
+        $app = new Application();
+        $app->addProvider(new DefaultCommandProvider());
+        foreach ($app->registry()->definitions() as $definition) {
+            if (!$definition->hasActions()) {
+                continue;
+            }
+            $app->registry()->replace($definition, static function (): CommandInterface {
+                self::fail('空 action 帮助不应创建命令或其业务依赖');
+            });
+            $result = $app->dispatch([$definition->name]);
+            self::assertSame(0, $result->exitCode);
+            self::assertStringContainsString('current support action is:', $result->message);
+            foreach ($definition->actions() as $action) {
+                self::assertStringContainsString($action->name, $result->message);
+                foreach ($action->options() as $option) {
+                    self::assertStringContainsString('--' . $option->name, $result->message);
+                }
+            }
+        }
     }
 }

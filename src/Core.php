@@ -19,16 +19,19 @@ use EasySwoole\EasySwoole\AbstractInterface\Log\TriggerLocation;
 use EasySwoole\EasySwoole\Internal\Bridge\BaseService;
 use EasySwoole\EasySwoole\Internal\Bridge\Bridge;
 use EasySwoole\EasySwoole\Internal\Http\Dispatcher;
-use EasySwoole\EasySwoole\Internal\Http\RequestHandler;
 use EasySwoole\EasySwoole\Runtime\EventRegister;
 use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 use EasySwoole\EasySwoole\Utility\DefaultLogger;
 use EasySwoole\EasySwoole\Utility\DefaultTrigger;
+use EasySwoole\Http\Request;
+use EasySwoole\Http\Response;
 use EasySwoole\Process\ProcessReporter;
 use InvalidArgumentException;
 use Phar;
 use RuntimeException;
 use Swoole\Coroutine;
+use Swoole\Http\Request as SwooleRequest;
+use Swoole\Http\Response as SwooleResponse;
 use Swoole\Server;
 use Swoole\Timer;
 use Throwable;
@@ -66,7 +69,7 @@ class Core
     function __construct()
     {
         defined('SWOOLE_VERSION') or define('SWOOLE_VERSION', intval(phpversion('swoole')));
-        defined('IN_PHAR') or define('IN_PHAR', boolval(Phar::running(false)));
+        defined('IN_PHAR') or define('IN_PHAR', extension_loaded('phar') && boolval(Phar::running(false)));
         defined('RUNNING_ROOT') or define('RUNNING_ROOT', realpath(getcwd()));
         defined('EASYSWOOLE_ROOT') or define('EASYSWOOLE_ROOT', IN_PHAR ? Phar::running() : realpath(getcwd()));
         defined('EASYSWOOLE_SERVER') or define('EASYSWOOLE_SERVER', 1);
@@ -157,7 +160,9 @@ class Core
             $tempDir = rtrim($tempDir, '/');
         }
         if (!is_dir($tempDir)) {
-            if (!mkdir($tempDir, 0777, true) && !is_dir($tempDir)) { throw new RuntimeException('cannot create temporary directory'); }
+            if (!mkdir($tempDir, 0777, true) && !is_dir($tempDir)) {
+                throw new RuntimeException('cannot create temporary directory');
+            }
         }
         defined('EASYSWOOLE_TEMP_DIR') or define('EASYSWOOLE_TEMP_DIR', $tempDir);
 
@@ -169,7 +174,9 @@ class Core
             $logDir = rtrim($logDir, '/');
         }
         if (!is_dir($logDir)) {
-            if (!mkdir($logDir, 0777, true) && !is_dir($logDir)) { throw new RuntimeException('cannot create log directory'); }
+            if (!mkdir($logDir, 0777, true) && !is_dir($logDir)) {
+                throw new RuntimeException('cannot create log directory');
+            }
         }
         defined('EASYSWOOLE_LOG_DIR') or define('EASYSWOOLE_LOG_DIR', $logDir);
 
@@ -267,15 +274,32 @@ class Core
             $processName = $group . '.Worker.' . $workerId;
             $this->setProcessName($processName);
             // 只采样业务 Worker，master 和 manager 的运行管理由 Swoole 负责。
+            memory_reset_peak_usage();
             $reporter = ProcessRegistry::getInstance()->registerCurrent(
                 'easyswoole.worker.' . $workerId, $processName, $group . '.Worker');
             register_shutdown_function($reporter->shutdown(...));
-            $reporter->heartBeat();
-            $heartbeatTimer = Timer::tick(ProcessReporter::HEARTBEAT_INTERVAL_MS, $reporter->heartBeat(...));
+            if (!$reporter->heartBeat()) {
+                return;
+            }
+            $timer = Timer::tick(ProcessReporter::HEARTBEAT_INTERVAL_MS,
+                static function (int $timerId) use ($reporter, &$heartbeatTimer): void {
+                    if (!$reporter->heartBeat()) {
+                        Timer::clear($timerId);
+                        $heartbeatTimer = null;
+                    }
+                });
+            if ($timer === false) {
+                Trigger::getInstance()->error('Failed to create Worker heartbeat timer', E_USER_WARNING);
+                return;
+            }
+            $heartbeatTimer = $timer;
         });
 
         $stopReporter = static function () use (&$reporter, &$heartbeatTimer): void {
-            if ($heartbeatTimer !== null) { Timer::clear($heartbeatTimer); $heartbeatTimer = null; }
+            if ($heartbeatTimer !== null) {
+                Timer::clear($heartbeatTimer);
+                $heartbeatTimer = null;
+            }
             $reporter?->shutdown();
         };
         foreach ([EventRegister::onWorkerStop, EventRegister::onWorkerExit] as $event) {
@@ -288,25 +312,80 @@ class Core
 
         if (in_array($serverType, [EASYSWOOLE_WEB_SERVER, EASYSWOOLE_WEB_SOCKET_SERVER], true)
             && !$register->get(EventRegister::onRequest)) {
-            $handler = null;
-            $request = static function ($nativeRequest, $nativeResponse) use (&$handler): void {
-                if ($handler === null) {
+            $request = function (SwooleRequest $nativeRequest, SwooleResponse $nativeResponse): void {
+                // 每次请求独立准备对象和钩子，不缓存请求处理器或异常状态。
+                try {
+                    $request = new Request($nativeRequest);
+                    $response = new Response($nativeResponse);
                     $di = Di::getInstance();
-                    $handler = new RequestHandler(
-                        Dispatcher::getInstance(), $di->get(SysConst::HTTP_GLOBAL_ON_REQUEST),
-                        $di->get(SysConst::HTTP_GLOBAL_AFTER_REQUEST), $di->get(SysConst::HTTP_EXCEPTION_HANDLER),
-                    );
+                    $onRequest = $di->get(SysConst::HTTP_GLOBAL_ON_REQUEST);
+                    $afterRequest = $di->get(SysConst::HTTP_GLOBAL_AFTER_REQUEST);
+                    $exceptionHandler = $di->get(SysConst::HTTP_EXCEPTION_HANDLER);
+                } catch (Throwable $error) {
+                    Trigger::getInstance()->throwable($error);
+                    return;
                 }
-                $handler($nativeRequest, $nativeResponse);
+
+                try {
+                    if ($onRequest === null || $onRequest($request, $response) !== false) {
+                        Dispatcher::getInstance()->dispatch($request, $response);
+                    }
+                } catch (Throwable $error) {
+                    $this->handleHttpException($error, $request, $response, $exceptionHandler);
+                } finally {
+                    // 结束钩子始终在响应提交前执行一次。
+                    try {
+                        if ($afterRequest !== null) {
+                            $afterRequest($request, $response);
+                        }
+                    } catch (Throwable $error) {
+                        $this->handleHttpException($error, $request, $response, $exceptionHandler);
+                    }
+
+                    // 已提交或移交的响应不再发送；其余响应只安排一次提交。
+                    try {
+                        if ($response->isEndResponse() < Response::STATUS_REAL_END && !$response->send()) {
+                            Trigger::getInstance()->throwable(new RuntimeException('HTTP response commit failed'));
+                        }
+                    } catch (Throwable $error) {
+                        Trigger::getInstance()->throwable($error);
+                    }
+                }
             };
             $register->set(EventRegister::onRequest, $request);
             $register->add(EventRegister::onWorkerStart, static function () use ($register, $request): void {
                 // 用户 set(request) 接管后，不初始化已不再使用的默认 Dispatcher。
-                if (!in_array($request, $register->get(EventRegister::onRequest) ?? [], true)) { return; }
+                if (!in_array($request, $register->get(EventRegister::onRequest) ?? [], true)) {
+                    return;
+                }
                 $dispatcher = Dispatcher::getInstance();
-                if (Coroutine::getCid() >= 0) { $dispatcher->initialize(); }
-                else { Coroutine::create($dispatcher->initialize(...)); }
+                if (Coroutine::getCid() >= 0) {
+                    $dispatcher->initialize();
+                } else {
+                    Coroutine::create($dispatcher->initialize(...));
+                }
             });
+        }
+    }
+
+    /** 异常策略由框架处理，未发送响应的重置交给 HTTP 组件。 */
+    private function handleHttpException(Throwable $error, Request $request, Response $response, mixed &$handler): void
+    {
+        if ($handler !== null) {
+            try {
+                $handler($error, $request, $response);
+                return;
+            } catch (Throwable $handlerError) {
+                // 仅本次请求停用失败的处理器，后续异常继续使用默认处理。
+                $handler = null;
+                Trigger::getInstance()->throwable($handlerError);
+            }
+        }
+        Trigger::getInstance()->throwable($error);
+        // reset 会清除旧正文、文件和响应头；逻辑结束或已开始发送时保留原响应。
+        if ($response->reset()) {
+            $response->withStatus(500);
+            $response->write('Internal Server Error');
         }
     }
 

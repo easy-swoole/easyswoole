@@ -34,7 +34,9 @@ final class RuntimeInstance
         }
         $handle = fopen($directory . '/' . $this->mode . '.instance.lock', 'c');
         if ($handle === false || !flock($handle, LOCK_EX | LOCK_NB)) {
-            if (is_resource($handle)) { fclose($handle); }
+            if (is_resource($handle)) {
+                fclose($handle);
+            }
             throw new RuntimeException('an instance is already running for mode ' . $this->mode);
         }
         // 句柄随 fork 继承，只关闭本进程引用，不主动解锁共享文件描述。
@@ -43,7 +45,9 @@ final class RuntimeInstance
 
     public function release(): void
     {
-        if (is_resource($this->occupancy)) { fclose($this->occupancy); }
+        if (is_resource($this->occupancy)) {
+            fclose($this->occupancy);
+        }
         $this->occupancy = null;
     }
 
@@ -54,7 +58,9 @@ final class RuntimeInstance
         }
         $this->locked(function () use ($description): void {
             $temporary = tempnam(dirname($this->path()), '.runtime-');
-            if ($temporary === false) { throw new RuntimeException('cannot create runtime information'); }
+            if ($temporary === false) {
+                throw new RuntimeException('cannot create runtime information');
+            }
             try {
                 $data = ['runId' => $this->runId, 'protocolVersion' => self::PROTOCOL_VERSION] + $description;
                 if (file_put_contents($temporary, json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)) === false
@@ -62,7 +68,9 @@ final class RuntimeInstance
                     throw new RuntimeException('cannot publish runtime information');
                 }
             } finally {
-                if (is_file($temporary)) { unlink($temporary); }
+                if (is_file($temporary)) {
+                    unlink($temporary);
+                }
             }
         });
     }
@@ -70,16 +78,22 @@ final class RuntimeInstance
     public function cleanup(): void
     {
         $this->locked(function (): void {
-            if (!is_file($this->path())) { return; }
+            if (!is_file($this->path())) {
+                return;
+            }
             $current = $this->read();
-            if ($current['runId'] === $this->runId && $current['masterPid'] === getmypid()) { unlink($this->path()); }
+            if ($current['runId'] === $this->runId && $current['masterPid'] === getmypid()) {
+                unlink($this->path());
+            }
         });
     }
 
     public function read(): array
     {
         $data = @file_get_contents($this->path());
-        if ($data === false) { throw new RuntimeException('runtime information is unavailable for mode ' . $this->mode); }
+        if ($data === false) {
+            throw new RuntimeException('runtime information is unavailable for mode ' . $this->mode);
+        }
         $description = json_decode($data, true, flags: JSON_THROW_ON_ERROR);
         foreach (['runId', 'socketPath', 'pidFile'] as $field) {
             if (!is_array($description) || !is_string($description[$field] ?? null) || $description[$field] === '') {
@@ -96,10 +110,16 @@ final class RuntimeInstance
     private function locked(callable $operation): void
     {
         $lock = fopen(dirname($this->path()) . '/' . $this->mode . '.lock', 'c');
-        if ($lock === false) { throw new RuntimeException('cannot open runtime information lock'); }
+        if ($lock === false) {
+            throw new RuntimeException('cannot open runtime information lock');
+        }
         try {
-            if (!flock($lock, LOCK_EX)) { throw new RuntimeException('cannot lock runtime information'); }
+            if (!flock($lock, LOCK_EX)) {
+                throw new RuntimeException('cannot lock runtime information');
+            }
             $operation();
-        } finally { fclose($lock); }
+        } finally {
+            fclose($lock);
+        }
     }
 }

@@ -68,11 +68,14 @@ class Trigger
     private function getLocation():TriggerLocation
     {
         $location = new TriggerLocation();
-        $debugTrace = debug_backtrace();
-        array_shift($debugTrace);
-        $caller = array_shift($debugTrace);
-        $location->setLine($caller['line']);
-        $location->setFile($caller['file']);
+        $debugTrace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 3);
+        $caller = $debugTrace[1] ?? [];
+        // 内部函数回调可能没有位置，仅再尝试紧邻的上层调用。
+        if (!isset($caller['file'], $caller['line'])) {
+            $caller = $debugTrace[2] ?? [];
+        }
+        $location->setLine($caller['line'] ?? 0);
+        $location->setFile($caller['file'] ?? 'unknown');
         return $location;
     }
 }

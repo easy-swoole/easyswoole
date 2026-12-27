@@ -4,12 +4,129 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Internal\Command\DefaultCommand;
 
-use EasySwoole\EasySwoole\Internal\Command\FrameworkCommand;
+use EasySwoole\Command\Console\Console;
+use EasySwoole\Command\Contracts\CommandInterface;
+use EasySwoole\Command\Definition\CommandDefinition;
+use EasySwoole\Command\Definition\Option;
+use EasySwoole\Command\Input\Input;
+use EasySwoole\Command\Result\CommandResult;
+use RuntimeException;
 
-/** 框架安装命令，按定义分发操作。 */
-final class InstallCommand extends FrameworkCommand
+/** 独立安装命令，项目资源生成后按既有规则保留或覆盖。 */
+class InstallCommand implements CommandInterface
 {
-    protected const NAME = 'install';
-    protected const DESCRIPTION = 'EasySwoole framework installation';
-    protected const STANDALONE = InstallAction::class;
+    public static function createDefinition(): CommandDefinition
+    {
+        return CommandDefinition::create('install')
+            ->description('EasySwoole framework installation')
+            ->option(Option::flag('with-examples', 'generate missing HTTP example files without prompting'));
+    }
+
+    public function definition(): CommandDefinition
+    {
+        return self::createDefinition();
+    }
+
+    public function execute(Input $input, Console $console): CommandResult
+    {
+        $manifestPath = RUNNING_ROOT . '/composer.json';
+        if (!is_file($manifestPath)) {
+            throw new RuntimeException("composer.json not found: {$manifestPath}");
+        }
+        $manifest = file_get_contents($manifestPath);
+        if ($manifest === false) {
+            return CommandResult::failure('cannot read composer.json');
+        }
+        $composer = json_decode($manifest, true, flags: JSON_THROW_ON_ERROR);
+        if (!is_array($composer)) {
+            return CommandResult::failure('composer.json must contain a JSON object');
+        }
+        $updatedManifest = null;
+        if (!isset($composer['autoload']['psr-4']['App\\'])) {
+            $composer['autoload']['psr-4']['App\\'] = 'App/';
+            $updatedManifest = json_encode($composer, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . PHP_EOL;
+        }
+
+        $examples = [
+            'App/HttpController/Index.php' => 'Http/Index._php',
+            'App/HttpController/Router.php' => 'Http/Router._php',
+            'http-document.php' => 'http-document._php',
+        ];
+        $resources = [
+            'easyswoole.php' => 'easyswoole',
+            'dev.php' => 'Config._php',
+            'produce.php' => 'Config._php',
+            'bootstrap.php' => 'bootstrap._php',
+            'EasySwooleEvent.php' => 'EasySwooleEvent._php',
+        ] + $examples;
+
+        $interactive = $console->interactive();
+        $withExamples = $input->provided('with-examples') ? $input->option('with-examples') : null;
+        $summary = [];
+        $skippedExamples = false;
+        foreach ($resources as $file => $template) {
+            $destination = RUNNING_ROOT . '/' . $file;
+            $exists = file_exists($destination);
+            $example = isset($examples[$file]);
+
+            // 项目文件生成后归用户维护，已有入口也按相同覆盖规则保留。
+            if ($example && !($withExamples ?? ($exists || ($interactive && $console->confirm("Generate {$file}?"))))) {
+                $summary[] = ($exists ? 'Kept: ' : 'Skipped: ') . $file;
+                $skippedExamples = $skippedExamples || !$exists;
+                continue;
+            }
+            if ($exists
+                && (!$interactive || !$console->confirm("{$file} already exists; replace it?"))) {
+                $summary[] = "Kept: {$file}";
+                continue;
+            }
+
+            $directory = dirname($destination);
+            if (!is_dir($directory) && !mkdir($directory, 0777, true) && !is_dir($directory)) {
+                throw new RuntimeException("cannot create directory {$directory}");
+            }
+            if (!copy(dirname(__DIR__, 3) . '/Resource/' . $template, $destination)) {
+                throw new RuntimeException("cannot write {$file}");
+            }
+            $summary[] = ($exists ? 'Updated: ' : 'Created: ') . $file;
+        }
+
+        if ($updatedManifest !== null) {
+            if (file_put_contents($manifestPath, $updatedManifest) === false) {
+                return CommandResult::failure(implode(PHP_EOL, [...$summary, 'cannot update composer.json']));
+            }
+            $summary[] = 'Updated: composer.json';
+        }
+        if ($skippedExamples && $withExamples === null) {
+            $summary[] = 'To generate missing examples, run php vendor/bin/easyswoole.php install --with-examples';
+        }
+
+        $exitCode = $this->dumpAutoload();
+        if ($exitCode === null) {
+            $summary[] = 'Run composer dump-autoload manually to finish installation.';
+        } elseif ($exitCode !== 0) {
+            return CommandResult::failure(implode(PHP_EOL, [
+                'Installation incomplete: composer dump-autoload failed',
+                ...$summary,
+                'Run composer dump-autoload again after fixing the Composer error.',
+            ]));
+        } else {
+            $summary[] = 'install EasySwoole Success';
+            $summary[] = 'Start server: php easyswoole.php server start';
+            if (is_file(RUNNING_ROOT . '/http-document.php')) {
+                $summary[] = 'Generate documentation: php http-document.php';
+            }
+        }
+
+        return CommandResult::success(implode(PHP_EOL, $summary));
+    }
+
+    protected function dumpAutoload(): ?int
+    {
+        if (!function_exists('exec')) {
+            return null;
+        }
+        exec('composer --working-dir=' . escapeshellarg(RUNNING_ROOT) . ' dump-autoload', $output, $exitCode);
+        return $exitCode;
+    }
 }

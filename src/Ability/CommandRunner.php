@@ -29,14 +29,18 @@ class CommandRunner extends Application
                 Utility::opCacheClear();
                 $this->initializeRuntime($input->option('mode'));
             }
-            if (!($action?->meta('watch') ?? $definition->meta('watch')) || !$input->provided('watch')) { return $next(); }
+            if (!($action?->meta('watch') ?? $definition->meta('watch')) || !$input->provided('watch')) {
+                return $next();
+            }
             $latest = CommandResult::success();
             $console->live(function () use ($next, &$latest) {
                 $latest = $next();
                 return $latest->exitCode === 0 ? ($latest->message ?? '') : false;
             }, $input->option('watch'));
             // 成功的实时帧已经显示；错误消息交由 Application 输出。
-            if ($latest->exitCode === 0) { $latest->message = null; }
+            if ($latest->exitCode === 0) {
+                $latest->message = null;
+            }
             return $latest;
         });
     }

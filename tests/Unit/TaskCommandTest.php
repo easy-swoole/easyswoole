@@ -7,18 +7,79 @@ namespace EasySwoole\EasySwoole\Test\Unit;
 use EasySwoole\Command\Application;
 use EasySwoole\Command\Console\Console;
 use EasySwoole\EasySwoole\Internal\Bridge\Reply;
-use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\{TaskCommand, TaskReloadAction, TaskShowAction};
+use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\TaskCommand;
 use EasySwoole\EasySwoole\Test\Support\RuntimeStub;
 use PHPUnit\Framework\TestCase;
+use Swoole\Process;
 
 final class TaskCommandTest extends TestCase
 {
+    public function testPidProbeUsesPosixWithoutInvokingThePhpErrorHandler(): void
+    {
+        $action = new class extends TaskCommand {
+            public function probe(int $pid): bool { return $this->pidExists($pid); }
+        };
+        self::assertTrue($action->probe(getmypid()));
+        self::assertFalse($action->probe(2147483647));
+        $warnings = [];
+        set_error_handler(static function ($level, $message) use (&$warnings): bool {
+            $warnings[] = $message;
+            // 模拟原有错误处理器中的系统调用覆盖 errno。
+            Process::kill(2147483647, 0);
+            return true;
+        });
+        try {
+            // PID 1 存在；无权限时也必须返回存在，且不能触发 Warning 回调。
+            self::assertTrue($action->probe(1));
+            self::assertSame([], $warnings);
+        } finally { restore_error_handler(); }
+    }
+
+    public function testRollingReloadWithNoWorkersFailsWithoutSubmittingRestart(): void
+    {
+        $runtime = new RuntimeStub([new Reply(data: [], runId: 'starting')]);
+        $app = new Application();
+        $app->addCommand(new TaskCommand($runtime));
+        $result = $app->dispatch(['task', 'reload', '--rolling']);
+        self::assertSame(1, $result->exitCode);
+        self::assertSame('No Task workers available for rolling reload', $result->message);
+        self::assertSame([], $result->data);
+        self::assertSame([['taskStatus', [], 3.0]], $runtime->calls);
+    }
+
+    public function testRollingReloadDoesNotCompleteWithAReplyAfterItsBudget(): void
+    {
+        $runtime = new RuntimeStub([
+            new Reply(data: [0 => ['pid' => 111, 'generation' => 1, 'accepting' => 1]], runId: 'original'),
+            Reply::success(),
+            static function (): Reply {
+                usleep(200000);
+                return Reply::success([0 => ['pid' => 222, 'generation' => 2, 'accepting' => 1]]);
+            },
+        ]);
+        $action = new class($runtime) extends TaskCommand {
+            protected function pidExists(int $pid): bool { return false; }
+        };
+        $app = new Application();
+        $app->addCommand($action);
+        $output = fopen('php://temp', 'w+');
+        try {
+            $result = $app->dispatch(['task', 'reload', '--rolling', '--timeout=.1'], new Console(output: $output));
+        } finally { fclose($output); }
+        self::assertSame(1, $result->exitCode);
+        self::assertSame('operation timed out', $result->message);
+        self::assertSame([], $result->data);
+        foreach ($runtime->calls as $call) {
+            self::assertGreaterThan(0, $call[2]);
+        }
+    }
+
     public function testOrdinaryReloadSubmitsOneRuntimeRequestAndPreservesPartialResults(): void
     {
         $rows = [['pid' => 123, 'code' => 'ok'], ['pid' => 456, 'code' => 'error']];
         $runtime = new RuntimeStub([Reply::failure('some signals failed', $rows)]);
         $app = new Application();
-        $app->addCommand(new TaskCommand(['reload' => new TaskReloadAction($runtime)]));
+        $app->addCommand(new TaskCommand($runtime));
         $result = $app->dispatch(['task', 'reload', '--force=false']);
         self::assertSame([['taskReload', ['signal' => SIGTERM], 3.0]], $runtime->calls);
         self::assertSame(1, $result->exitCode);
@@ -29,7 +90,7 @@ final class TaskCommandTest extends TestCase
     {
         $rows = [0 => ['pid' => 123, 'accepting' => 0, 'running' => 1, 'success' => 5, 'fail' => 2, 'startUpTime' => 1700000000]];
         $app = new Application();
-        $app->addCommand(new TaskCommand(['show' => new TaskShowAction(new RuntimeStub([Reply::success($rows)]))]));
+        $app->addCommand(new TaskCommand(new RuntimeStub([Reply::success($rows)])));
         $result = $app->dispatch(['task', 'show']);
         self::assertSame($rows, $result->data);
         self::assertStringContainsString('State draining', $result->message);
@@ -42,11 +103,11 @@ final class TaskCommandTest extends TestCase
             Reply::success(),
             Reply::success([0 => ['pid' => 222, 'generation' => 2, 'accepting' => 1]]),
         ]);
-        $action = new class($runtime) extends TaskReloadAction {
+        $action = new class($runtime) extends TaskCommand {
             protected function pidExists(int $pid): bool { return false; }
         };
         $app = new Application();
-        $app->addCommand(new TaskCommand(['reload' => $action]));
+        $app->addCommand($action);
         $output = fopen('php://temp', 'w+');
         try {
             $result = $app->dispatch(['task', 'reload', '--rolling', '--timeout=1'], new Console(output: $output));
@@ -69,11 +130,11 @@ final class TaskCommandTest extends TestCase
             Reply::success([0 => ['pid' => 222, 'generation' => 2, 'accepting' => 1]]),
             Reply::failure('worker has changed'),
         ]);
-        $action = new class($runtime) extends TaskReloadAction {
+        $action = new class($runtime) extends TaskCommand {
             protected function pidExists(int $pid): bool { return false; }
         };
         $app = new Application();
-        $app->addCommand(new TaskCommand(['reload' => $action]));
+        $app->addCommand($action);
         $output = fopen('php://temp', 'w+');
         try {
             $result = $app->dispatch(['task', 'reload', '--rolling', '--timeout=1'], new Console(output: $output));

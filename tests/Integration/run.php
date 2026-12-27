@@ -85,6 +85,13 @@ final class RuntimeIntegration
                 $this->check(!isset($rows['easyswoole.worker.0']), '用户 set 完整替换框架默认监控');
             } elseif ($this->daemon) {
                 $this->check(str_contains($this->http('/')[1], 'EasySwoole'), '安装示例欢迎页');
+                $notFound = file_get_contents($this->framework . '/src/Resource/Http/404.html');
+                foreach (['/index/missingAction', '/missingAction'] as $path) {
+                    [$status, $body, $headers] = $this->http($path);
+                    $this->check($status === 404 && $body === $notFound
+                        && preg_match('/^Content-Type:\s*text\/html;\s*charset=utf-8$/mi', implode("\n", $headers)),
+                        $path . ' 返回示例 404 页面和 HTML 响应头');
+                }
                 $greeting = json_decode($this->http('/hello/world')[1], true, flags: JSON_THROW_ON_ERROR);
                 $this->check(($greeting['result']['greeting'] ?? null) === '你好，world', '安装示例路由接口');
                 $this->check($this->command([], 'http-document.php')['code'] === 0, '安装示例声明与文档生成');
@@ -92,8 +99,13 @@ final class RuntimeIntegration
                 $this->check(str_contains($this->http('/hello/world')[1], '"hello":"world"'), 'HTTP Annotation 路由参数');
                 $this->check(str_contains($this->http('/task')[1], '"value":"done"'), '真实 Task 同步投递');
                 foreach (['/failure', '/fileFailure'] as $path) {
-                    [$status, $body] = $this->http($path);
+                    [$status, $body, $headers] = $this->http($path);
                     $this->check($status === 500 && $body === 'Internal Server Error', $path . ' 异常响应不泄漏内容');
+                    if ($path === '/fileFailure') {
+                        $this->check(!preg_match('/^(?:Content-Disposition|Content-Encoding|Set-Cookie):/mi', implode("\n", $headers))
+                            && !in_array('Content-Length: 999', $headers, true)
+                            && !in_array('Content-Type: application/octet-stream', $headers, true), '默认 500 清除旧文件响应头与 Cookie');
+                    }
                 }
                 foreach (['/intercept' => 'intercepted', '/logicalEnd' => 'ended', '/chunk' => 'part-apart-b', '/download' => 'PRIVATE FILE CONTENT'] as $path => $expected) {
                     [$status, $body] = $this->http($path);
@@ -105,6 +117,14 @@ final class RuntimeIntegration
                 $this->check($status === 409 && $body === 'handled', '自定义全局异常处理');
                 [$status, $body] = $this->http('/afterFailure');
                 $this->check($status === 500 && $body === 'Internal Server Error', '结束钩子及异常处理器抛出仍收尾一次');
+                [$status, $body] = $this->http('/doubleFailure');
+                $this->check($status === 500 && $body === 'Internal Server Error', '分发与结束钩子同时失败仍提交一次');
+                $this->check(substr_count(file_get_contents($this->root . '/http-hooks'), "exception:/doubleFailure\n") === 1,
+                    '同一请求不重复调用已经失败的异常处理器');
+                foreach (['/chunkFailure' => [200, 'part'], '/emptyChunkFailure' => [500, 'Internal Server Error'], '/logicalEndFailure' => [200, 'chosen']] as $path => $expected) {
+                    [$status, $body] = $this->http($path);
+                    $this->check([$status, $body] === $expected, $path . ' 按实际发送进度收尾');
+                }
                 $this->http('/block');
                 $worker = $this->row($this->query('processInfo')['data'], 'easyswoole.worker.0');
                 $this->check($worker['maxHeartbeatDelayMs'] >= 150, '同步阻塞反映为心跳延迟');
@@ -133,11 +153,13 @@ final class RuntimeIntegration
         $before = substr_count(file_get_contents($this->root . '/events'), "initialize\n");
         $masterSelection = $this->command(['process', 'kill', '--pid=' . $description['masterPid']]);
         $this->check($masterSelection['code'] === 0 && str_contains($masterSelection['output'], 'No processes matched'), 'process kill 不匹配 master');
-        foreach ([['server', 'status'], ['process', 'show'], ['task', 'show'], ['crontab', 'show'], ['http', 'check'], ['http', 'check', '--path=App/HttpController']] as $tokens) {
+        foreach ([['server', 'status'], ['process', 'show'], ['task', 'show'], ['crontab', 'show']] as $tokens) {
             $result = $this->command($tokens);
             $this->check($result['code'] === 0, implode(' ', $tokens));
         }
-        $this->check(substr_count(file_get_contents($this->root . '/events'), "initialize\n") === $before, '运行管理与显式路径检查不重复应用初始化');
+        $this->check(substr_count(file_get_contents($this->root . '/events'), "initialize\n") === $before, '运行管理不重复应用初始化');
+        $removed = $this->command(['http', 'check']);
+        $this->check($removed['code'] === 2 && str_contains($removed['output'], 'unknown command: http'), 'http 指令组已移除');
         $document = $this->command([], 'http-document.php');
         $this->check($document['code'] === 0 && is_file($this->root . '/http-document.html'), '声明检查与 HTML 文档生成: ' . $document['output']);
         $tasks = $this->query('taskStatus')['data'];
@@ -206,7 +228,7 @@ final class RuntimeIntegration
         $body = @file_get_contents('http://127.0.0.1:' . $this->port . $path, false,
             stream_context_create(['http' => ['ignore_errors' => true, 'timeout' => 3]]));
         preg_match('/^HTTP\/\S+ (\d+)/', $http_response_header[0] ?? '', $match);
-        return [(int) ($match[1] ?? 0), $body];
+        return [(int) ($match[1] ?? 0), $body, $http_response_header ?? []];
     }
 
     private function row(array $rows, string $id): array

@@ -122,20 +122,19 @@ php easyswoole.php server start
 
 ## 4.x 开发分支
 
-运行要求为 PHP 8.2+、Swoole 6.2.0+；Composer 会检查其余扩展要求。当前分支使用独立发布的 Component 3.x、Process 1.x、Task 3.x、Crontab 2.x、HTTP 4.x 和 HTTP Annotation 5.x。
+运行要求为 PHP 8.2+、Swoole 6.2.0+，并启用 POSIX 扩展（`ext-posix`）用于 PID 检查及本地服务信号控制；Composer 会检查其余扩展要求。当前分支使用独立发布的 Component 3.x、Process 1.x、Task 3.x、Crontab 2.x、HTTP 4.x 和 HTTP Annotation 5.x。
 
 项目入口只保留 `require __DIR__ . '/vendor/bin/easyswoole.php';`，统一执行框架包内的 `bin/easyswoole.php`，后续框架升级会直接使用新版启动实现。配置、事件、bootstrap 和示例文件由项目维护，安装时已有文件默认保留。
 
 ### HTTP 示例与声明检查
 
-控制器固定采用 App\HttpController 命名空间，按项目 App/HttpController 目录约定自动加载。安装 HTTP 示例后，启动服务可访问欢迎页、/hello/world 和 /closure。示例公开接口使用 #[Api]，路由参数使用形参上的 #[Param]。
+控制器固定采用 App\HttpController 命名空间，按项目 App/HttpController 目录约定自动加载。安装 HTTP 示例后，启动服务可访问欢迎页、/hello/world 和 /closure。示例公开接口使用 #[Api]，路由参数使用形参上的 #[Param]。示例 Index 控制器通过 actionNotFound() 展示自带的 404 页面，例如访问 /index/missingAction。
 
 ```bash
-php easyswoole.php http check --path=App/HttpController
 php http-document.php
 ```
 
-第一个命令检查指定目录中的控制器声明；第二个脚本先检查声明，再生成 http-document.html。省略 --path 时直接检查项目的 App/HttpController，检查不执行应用 initialize，不创建 Server 或挂载进程。PHAR 应在打包前检查声明和生成文档。
+该独立脚本先检查项目 App/HttpController 中的控制器声明，再生成 http-document.html。主框架不内置 http 指令组；单独检查声明可直接调用 HTTP Annotation 的 AnnotationChecker::check()。PHAR 应在打包前检查声明和生成文档。
 
 事件回调直接使用 `EasySwoole\EasySwoole\Runtime\EventRegister`：框架默认回调在 mainServerCreate 前注册。用户通过 add() 追加，通过 set() 完整替换该事件的全部回调，包括框架默认行为。
 

@@ -20,6 +20,7 @@
         "php": "^8.2",
         "ext-swoole": ">=6.2.0",
         "ext-json": "*",
+        "ext-posix": "*",
         "easyswoole/component": "^3.0",
         "easyswoole/spl": "^2.2.1",
         "easyswoole/http-annotation": "^5.0",

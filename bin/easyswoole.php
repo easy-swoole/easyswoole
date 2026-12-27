@@ -20,7 +20,7 @@ if (!is_file($autoload)) {
     exit(1);
 }
 
-$projectRoot = dirname(realpath($autoload), 2);
+$projectRoot = dirname(str_starts_with($autoload, 'phar://') ? $autoload : realpath($autoload), 2);
 defined('EASYSWOOLE_ROOT') or define('EASYSWOOLE_ROOT', $projectRoot);
 defined('RUNNING_ROOT') or define('RUNNING_ROOT', $projectRoot);
 defined('EASYSWOOLE_SERVER') or define('EASYSWOOLE_SERVER', 1);

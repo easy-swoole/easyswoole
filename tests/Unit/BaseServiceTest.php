@@ -75,24 +75,62 @@ final class BaseServiceTest extends FrameworkTestCase
         self::assertCount(1, $service->signals);
     }
 
-    public function testBatchReloadCannotInterruptAnOngoingRollingStep(): void
+    public function testTaskReloadUsesRegistryAndAllowsForceAfterSingleTargetSignal(): void
     {
         $config = new Config();
         $config->setServerName('test');
-        $task = $this->createStub(TaskManager::class);
+        $task = $this->createMock(TaskManager::class);
         $task->method('getConfig')->willReturn($config);
-        $task->method('status')->willReturn([0 => ['pid' => 1001, 'accepting' => 1], 1 => ['pid' => 1002, 'accepting' => 1]]);
+        $task->expects(self::never())->method('status');
+        $rows = [
+            ['processId' => 'test.TaskWorker.0', 'processGroup' => 'test.TaskWorker', 'pid' => 1001, 'generation' => 1],
+            ['processId' => 'test.TaskWorker.1', 'processGroup' => 'test.TaskWorker', 'pid' => 1002, 'generation' => 2],
+            ['processId' => 'other.worker', 'processGroup' => 'other', 'pid' => 1003, 'generation' => 1],
+        ];
         $registry = $this->createStub(ProcessRegistry::class);
-        $registry->method('getProcessInfo')->willReturn(['processId' => 'test.TaskWorker.0', 'pid' => 1001, 'generation' => 1]);
+        $registry->method('getProcessInfoList')->willReturn($rows);
+        $registry->method('getProcessInfo')->willReturnCallback(
+            static fn (string $id) => array_column($rows, null, 'processId')[$id] ?? null);
         $service = new class($registry, new Server('127.0.0.1', 0, SWOOLE_BASE), $task, new Crontab()) extends BaseService {
-            public int $signals = 0;
-            protected function signal(int $pid, int $signal): bool { $this->signals++; return true; }
+            public array $signals = [];
+            protected function signal(int $pid, int $signal): bool { $this->signals[] = [$pid, $signal]; return true; }
         };
         self::assertTrue($service->dispatch('taskReload', ['rolling' => true, 'index' => 0, 'pid' => 1001, 'generation' => 1])->isSuccess());
-        $reply = $service->dispatch('taskReload');
-        self::assertFalse($reply->isSuccess());
-        self::assertStringContainsString('still in progress', $reply->message);
-        self::assertSame(1, $service->signals);
+        $reply = $service->dispatch('taskReload', ['signal' => SIGKILL]);
+        self::assertTrue($reply->isSuccess());
+        self::assertCount(2, $reply->data);
+        self::assertSame([[1001, SIGTERM], [1001, SIGKILL], [1002, SIGKILL]], $service->signals);
     }
 
+    public function testSingleTaskReloadRejectsChangedGeneration(): void
+    {
+        $config = new Config();
+        $config->setServerName('test');
+        $task = $this->createMock(TaskManager::class);
+        $task->method('getConfig')->willReturn($config);
+        $task->expects(self::never())->method('status');
+        $registry = new ProcessRegistry();
+        $registry->registerCurrent('test.TaskWorker.0', 'task', 'test.TaskWorker');
+        $service = new class($registry, new Server('127.0.0.1', 0, SWOOLE_BASE), $task, new Crontab()) extends BaseService {
+            public array $signals = [];
+            protected function signal(int $pid, int $signal): bool { $this->signals[] = [$pid, $signal]; return true; }
+        };
+        $reply = $service->dispatch('taskReload', [
+            'rolling' => true, 'index' => 0, 'pid' => getmypid(), 'generation' => 2,
+        ]);
+        self::assertFalse($reply->isSuccess());
+        self::assertSame([], $service->signals);
+        self::assertSame('process has exited or changed', $reply->data[0]['message']);
+    }
+
+    public function testTaskReloadWithoutRegisteredTargetsReturnsFailure(): void
+    {
+        $task = $this->createMock(TaskManager::class);
+        $task->method('getConfig')->willReturn(new Config());
+        $task->expects(self::never())->method('status');
+        $service = new BaseService(new ProcessRegistry(), new Server('127.0.0.1', 0, SWOOLE_BASE), $task, new Crontab());
+        $reply = $service->dispatch('taskReload');
+        self::assertFalse($reply->isSuccess());
+        self::assertSame([], $reply->data);
+    }
 }

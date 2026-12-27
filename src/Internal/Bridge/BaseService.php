@@ -18,8 +18,6 @@ use Throwable;
 /** 运行侧显式操作。CLI 的选择、确认和渲染不进入这里。 */
 class BaseService
 {
-    private ?array $restartingTask = null;
-
     public function __construct(
         private readonly ProcessRegistry $registry,
         private readonly Server $server,
@@ -50,7 +48,9 @@ class BaseService
 
     public function terminate(array $targets, int $signal): Reply
     {
-        if (!in_array($signal, [SIGTERM, SIGKILL], true)) { return Reply::failure('unsupported process signal'); }
+        if (!in_array($signal, [SIGTERM, SIGKILL], true)) {
+            return Reply::failure('unsupported process signal');
+        }
         $results = [];
         $failed = false;
         foreach ($targets as $target) {
@@ -79,7 +79,9 @@ class BaseService
     public function afterReply(Reply $reply): void
     {
         foreach (is_array($reply->data) ? $reply->data : [] as $row) {
-            if (!is_array($row) || empty($row['deferred'])) { continue; }
+            if (!is_array($row) || empty($row['deferred'])) {
+                continue;
+            }
             $current = $this->registry->getProcessInfo($row['processId']);
             if ($current !== null && $current['generation'] === $row['generation'] && $current['pid'] === $row['pid']) {
                 $this->signal($row['pid'], $row['signal']);
@@ -101,44 +103,25 @@ class BaseService
 
     private function reloadTask(array $arguments): Reply
     {
-        $signal = $arguments['signal'] ?? SIGTERM;
-        $workers = $this->task->status();
-        $rolling = $arguments['rolling'] ?? false;
-        if ($this->restartingTask !== null) {
-            $old = $this->restartingTask;
-            $replacement = $workers[$old['index']] ?? null;
-            if (!$replacement || $replacement['pid'] === $old['pid'] || !$replacement['accepting']
-                || Process::kill($old['pid'], 0)) {
-                return Reply::failure('another Task worker restart is still in progress');
+        $group = $this->task->getConfig()->getServerName() . '.TaskWorker';
+        $targets = array_values(array_filter($this->registry->getProcessInfoList(),
+            static fn (array $row) => $row['processGroup'] === $group));
+        if ($arguments['rolling'] ?? false) {
+            // 滚动编排由 CLI 负责，运行侧只选择目标并核对请求中的进程身份。
+            $id = $group . '.' . ($arguments['index'] ?? -1);
+            $targets = array_values(array_filter($targets,
+                static fn (array $row) => $row['processId'] === $id));
+            if ($targets) {
+                $targets = [[
+                    'processId' => $id,
+                    'pid' => $arguments['pid'] ?? null,
+                    'generation' => $arguments['generation'] ?? null,
+                ]];
             }
-            $this->restartingTask = null;
         }
-        $indexes = $rolling ? [$arguments['index'] ?? -1] : array_keys($workers);
-        $targets = [];
-        foreach ($indexes as $index) {
-            $worker = $workers[$index] ?? null;
-            $id = $this->task->getConfig()->getServerName() . '.TaskWorker.' . $index;
-            $process = $this->registry->getProcessInfo($id);
-            if ($worker === null || $process === null || $process['pid'] !== $worker['pid']) {
-                return Reply::failure('Task worker is unavailable');
-            }
-            if ($rolling) {
-                if (!$worker['accepting'] || $worker['pid'] !== ($arguments['pid'] ?? null)
-                    || $process['generation'] !== ($arguments['generation'] ?? null)) {
-                    return Reply::failure('Task worker has changed or is not accepting');
-                }
-                if ($this->task->getConfig()->getWorkerNum() > 1 && !array_filter($workers,
-                    static fn (array $row) => $row['pid'] !== $worker['pid'] && $row['accepting'])) {
-                    return Reply::failure('no other Task worker is accepting');
-                }
-                // 检查和预留都不让出协程，互斥覆盖旧实例退出与新实例接单整个步骤。
-                $this->restartingTask = ['index' => $index, 'pid' => $worker['pid']];
-            }
-            $targets[] = $process;
-        }
-        $result = $this->terminate($targets, $signal);
-        if (!$result->isSuccess() && $rolling) { $this->restartingTask = null; }
-        return $result;
+        return $targets
+            ? $this->terminate($targets, $arguments['signal'] ?? SIGTERM)
+            : Reply::failure('No Task processes found for the requested target', []);
     }
 
     private function reloadCrontab(int $signal): Reply
@@ -161,8 +144,14 @@ class BaseService
 
     private function crontabAction(string $action, array $arguments): Reply
     {
-        if ($action === 'stopAllCrontabRule') { $this->crontab->stopAll(); return Reply::success(message: 'all crontab jobs stopped'); }
-        if ($action === 'resumeAllCrontabRule') { $this->crontab->resumeAll(); return Reply::success(message: 'all crontab jobs resumed'); }
+        if ($action === 'stopAllCrontabRule') {
+            $this->crontab->stopAll();
+            return Reply::success(message: 'all crontab jobs stopped');
+        }
+        if ($action === 'resumeAllCrontabRule') {
+            $this->crontab->resumeAll();
+            return Reply::success(message: 'all crontab jobs resumed');
+        }
         if (isset($arguments['taskNames'])) {
             $results = []; $failed = false;
             foreach ($arguments['taskNames'] as $name) {
@@ -171,14 +160,18 @@ class BaseService
                     unset($single['taskNames']);
                     $single['taskName'] = $name;
                     $reply = $this->crontabAction($action, $single);
-                } catch (Throwable $error) { $reply = Reply::failure($error->getMessage()); }
+                } catch (Throwable $error) {
+                    $reply = Reply::failure($error->getMessage());
+                }
                 $results[$name] = ['code' => $reply->code, 'message' => $reply->message];
                 $failed = $failed || !$reply->isSuccess();
             }
             return new Reply($failed ? 'error' : 'ok', 'crontab operations completed', $results);
         }
         $name = $arguments['taskName'] ?? '';
-        if (!is_string($name) || $name === '') { return Reply::failure('taskName is required'); }
+        if (!is_string($name) || $name === '') {
+            return Reply::failure('taskName is required');
+        }
         $expected = $arguments['expected'][$name] ?? null;
         if ($expected !== null) {
             $current = $this->crontab->schedulerTable()->get($name);

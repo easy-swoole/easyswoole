@@ -35,6 +35,7 @@ class Logger
         $this->callback = new Event();
     }
 
+    /** 日志通过过滤后、输出前通知；回调返回值不影响写入，异常向外传播。 */
     public function onLog(): Event
     {
         return $this->callback;
@@ -77,6 +78,10 @@ class Logger
 
         if (!empty($category) && in_array($category, $this->ignoreCategory)) {
             return false;
+        }
+
+        foreach ($this->callback->all() as $callback) {
+            $callback($msg, $logLevel, $category);
         }
 
         $this->console($msg, $logLevel, $category);

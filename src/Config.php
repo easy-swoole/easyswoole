@@ -86,7 +86,7 @@ class Config
     public function loadFile(string $filePath, bool $merge = true):bool
     {
         if (file_exists($filePath)) {
-            $confData = require_once $filePath;
+            $confData = require $filePath;
             if(is_array($confData)){
                 if($merge){
                     $this->merge($confData);
@@ -109,7 +109,11 @@ class Config
         if(is_dir($dirPath)){
             $files = [];
             $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dirPath, FilesystemIterator::SKIP_DOTS));
-            foreach ($iterator as $file) { if ($file->isFile()) { $files[] = $file->getPathname(); } }
+            foreach ($iterator as $file) {
+                if ($file->isFile()) {
+                    $files[] = $file->getPathname();
+                }
+            }
             sort($files, SORT_STRING);
             foreach ($files as $filePath){
                  $this->loadFile($filePath,$merge);

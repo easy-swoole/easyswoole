@@ -6,11 +6,12 @@ namespace EasySwoole\EasySwoole\Test\Unit;
 
 use EasySwoole\Command\Application;
 use EasySwoole\Command\Console\Console;
+use EasySwoole\Command\Event\ExceptionEvent;
 use EasySwoole\EasySwoole\Ability\CommandRunner;
-use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\InstallAction;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\InstallCommand;
 use EasySwoole\EasySwoole\Test\Support\{FilesystemTestCase, TestConsole};
 use PHPUnit\Framework\Attributes\{PreserveGlobalState, RunTestsInSeparateProcesses};
+use RuntimeException;
 
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
@@ -25,11 +26,43 @@ final class InstallCommandTest extends FilesystemTestCase
 
     private function application(?int $composerStatus = 0): Application
     {
-        $command = new class($composerStatus) extends InstallAction {
+        $command = new class($composerStatus) extends InstallCommand {
             public function __construct(private ?int $composerStatus) {}
             protected function dumpAutoload(): ?int { return $this->composerStatus; }
         };
-        $app = new Application(); $app->addCommand(new InstallCommand(['' => $command])); return $app;
+        $app = new Application(); $app->addCommand($command); return $app;
+    }
+
+    public function testMissingComposerManifestUsesExceptionFailureWithoutWarningsOrFiles(): void
+    {
+        unlink(RUNNING_ROOT . '/composer.json');
+        $this->fixture('app/composer.json', '{"name":"test/bundled"}');
+        $app = new CommandRunner();
+        $events = [];
+        $app->onException(static function (ExceptionEvent $event) use (&$events): void {
+            $events[] = $event;
+        });
+        $fixture = (object)['interactive' => true, 'inputs' => [], 'prompts' => []];
+        $warnings = [];
+        set_error_handler(static function (int $code, string $message) use (&$warnings): bool {
+            $warnings[] = $message;
+            return true;
+        });
+        try {
+            $result = $app->dispatch(['install', '--with-examples'], new TestConsole($fixture));
+        } finally {
+            restore_error_handler();
+        }
+
+        self::assertSame([], $warnings);
+        self::assertCount(1, $events);
+        self::assertInstanceOf(RuntimeException::class, $events[0]->error);
+        self::assertSame('install', $events[0]->command);
+        self::assertSame('composer.json not found: ' . RUNNING_ROOT . '/composer.json', $events[0]->error->getMessage());
+        self::assertSame(1, $result->exitCode);
+        self::assertSame($events[0]->error->getMessage(), $result->message);
+        self::assertSame([], $fixture->prompts);
+        self::assertSame(['.', '..'], scandir(RUNNING_ROOT));
     }
 
     public function testNoninteractiveInstallCreatesRequiredResourcesAndPreservesExistingConfig(): void
@@ -70,6 +103,7 @@ final class InstallCommandTest extends FilesystemTestCase
         self::assertStringContainsString('Created: App/HttpController/Router.php', $result->message);
         self::assertFileExists(RUNNING_ROOT . '/http-document.php');
         self::assertStringContainsString('php http-document.php', $result->message);
+        self::assertStringNotContainsString('http check', $result->message);
     }
 
     public function testInteractiveInstallUsesConsoleConfirmation(): void

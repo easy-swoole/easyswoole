@@ -18,10 +18,14 @@ class DefaultTrigger implements TriggerInterface
     {
         if ($location == null) {
             $location = new TriggerLocation();
-            $debugTrace = debug_backtrace();
-            $caller = array_shift($debugTrace);
-            $location->setLine($caller['line']);
-            $location->setFile($caller['file']);
+            $debugTrace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 2);
+            $caller = $debugTrace[0] ?? [];
+            // 内部函数回调可能没有位置，仅再尝试紧邻的上层调用。
+            if (!isset($caller['file'], $caller['line'])) {
+                $caller = $debugTrace[1] ?? [];
+            }
+            $location->setLine($caller['line'] ?? 0);
+            $location->setFile($caller['file'] ?? 'unknown');
         }
 
         Logger::getInstance()->log("{$msg} at file:{$location->getFile()} line:{$location->getLine()}", $this->errorMapLogLevel($errorCode), 'trigger');

@@ -11,6 +11,7 @@ namespace EasySwoole\EasySwoole;
 
 use EasySwoole\Component\Singleton;
 use EasySwoole\EasySwoole\Runtime\EventRegister;
+use InvalidArgumentException;
 use Swoole\Http\Server as HttpServer;
 use Swoole\Server;
 use Swoole\Server\Port;
@@ -66,8 +67,7 @@ class ServerManager
                 break;
             }
             default:{
-                Trigger::getInstance()->error("unknown server type :{$type}");
-                return false;
+                throw new InvalidArgumentException("unknown server type :{$type}");
             }
         }
         if($this->swooleServer){
@@ -110,13 +110,17 @@ class ServerManager
         // 直接绑定最终列表，不额外区分框架内部事件与用户事件。
         foreach ($this->getEventRegister()->all() as $event => $callbacks) {
             $this->getSwooleServer()->on($event, static function (...$args) use ($callbacks): void {
-                foreach ($callbacks as $callback) { $callback(...$args); }
+                foreach ($callbacks as $callback) {
+                    $callback(...$args);
+                }
             });
         }
         foreach ($this->subServer as $serverName => $subPort) {
             foreach ($this->subServerRegister[$serverName]['eventRegister']->all() as $event => $callbacks) {
                 $subPort->on($event, static function (...$args) use ($callbacks): void {
-                    foreach ($callbacks as $callback) { $callback(...$args); }
+                    foreach ($callbacks as $callback) {
+                        $callback(...$args);
+                    }
                 });
             }
         }

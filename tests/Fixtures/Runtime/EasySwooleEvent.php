@@ -65,9 +65,10 @@ final class EasySwooleEvent implements Event
         $di->set(SysConst::HTTP_GLOBAL_AFTER_REQUEST, static function ($request, $response): void {
             $path = $request->getUri()->getPath();
             file_put_contents(RUNNING_ROOT . '/http-hooks', "after:{$path}\n", FILE_APPEND);
-            if ($path === '/afterFailure') { throw new RuntimeException('after request failed'); }
+            if (in_array($path, ['/afterFailure', '/doubleFailure'], true)) { throw new RuntimeException('after request failed'); }
         });
         $di->set(SysConst::HTTP_EXCEPTION_HANDLER, static function ($error, $request, $response): void {
+            file_put_contents(RUNNING_ROOT . '/http-hooks', 'exception:' . $request->getUri()->getPath() . "\n", FILE_APPEND);
             if ($request->getUri()->getPath() === '/handledFailure') {
                 $response->withStatus(409)->write('handled');
                 return;

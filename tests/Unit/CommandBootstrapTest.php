@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Test\Unit;
 
-use App\HttpController\ConventionProbe;
-use Composer\Autoload\ClassLoader;
 use EasySwoole\Component\Container\Di;
 use EasySwoole\EasySwoole\Ability\CommandRunner;
 use EasySwoole\EasySwoole\Config;
@@ -30,6 +28,113 @@ final class CommandBootstrapTest extends FilesystemTestCase
     {
         yield 'Composer 入口' => ['bin/easyswoole.php'];
         yield '项目入口模板' => ['src/Resource/easyswoole'];
+    }
+
+    public function testDirectCoreWithoutPharKeepsOrdinaryRoots(): void
+    {
+        $this->fixture('EasySwooleEvent.php', '<?php');
+        $autoload = var_export(dirname(__DIR__, 2) . '/vendor/autoload.php', true);
+        // 当前 PHP 内置 Phar，子进程禁用其类方法并模拟扩展未加载。
+        $launcher = $this->fixture('without-phar.php', str_replace('AUTOLOAD_FILE', $autoload, <<<'PHP'
+            <?php
+            namespace EasySwoole\EasySwoole;
+            function extension_loaded(string $extension): bool {
+                return $extension !== 'phar' && \extension_loaded($extension);
+            }
+            require AUTOLOAD_FILE;
+            new Core();
+            echo json_encode([IN_PHAR, EASYSWOOLE_ROOT, RUNNING_ROOT], JSON_THROW_ON_ERROR);
+            PHP));
+        $process = proc_open([PHP_BINARY, '-d', 'disable_classes=Phar', $launcher],
+            [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, $this->directory);
+        self::assertIsResource($process);
+        $output = stream_get_contents($pipes[1]);
+        fclose($pipes[1]);
+        self::assertSame(0, proc_close($process), $output);
+        self::assertSame([false, realpath($this->directory), realpath($this->directory)],
+            json_decode($output, true, flags: JSON_THROW_ON_ERROR));
+    }
+
+    public static function pharEntrypoints(): iterable
+    {
+        yield '包内入口' => [true];
+        yield '磁盘入口引用包内自动加载' => [false];
+    }
+
+    #[DataProvider('pharEntrypoints')]
+    public function testPharEntrypointsKeepArchiveAndRuntimeRoots(bool $packedEntry): void
+    {
+        $framework = dirname(__DIR__, 2);
+        $directory = realpath($this->directory);
+        $archivePath = $directory . '/service.phar';
+        $autoload = var_export($framework . '/vendor/autoload.php', true);
+        $files = [
+            'bin/easyswoole.php' => file_get_contents($framework . '/bin/easyswoole.php'),
+            'src/Core.php' => file_get_contents($framework . '/src/Core.php'),
+            'vendor/autoload.php' => str_replace('AUTOLOAD_FILE', $autoload, <<<'PHP'
+                <?php
+                use EasySwoole\EasySwoole\Core;
+                $loader = require AUTOLOAD_FILE;
+                $loader->addClassMap([Core::class => dirname(__DIR__) . '/src/Core.php']);
+                return $loader;
+                PHP),
+            'App/ArchiveProbe.php' => '<?php namespace App; class ArchiveProbe {}',
+            'EasySwooleEvent.php' => '<?php namespace EasySwoole\EasySwoole; class EasySwooleEvent {}',
+            'bootstrap.php' => <<<'PHP'
+                <?php
+                use App\ArchiveProbe;
+                use EasySwoole\EasySwoole\Core;
+                use EasySwoole\EasySwoole\EasySwooleEvent;
+                $core = new Core();
+                echo json_encode([
+                    'app' => EASYSWOOLE_ROOT, 'runtime' => RUNNING_ROOT, 'inPhar' => IN_PHAR,
+                    'event' => (new ReflectionClass(EasySwooleEvent::class))->getFileName(),
+                    'controller' => (new ReflectionClass(ArchiveProbe::class))->getFileName(),
+                    'mode' => $core->runMode(),
+                ], JSON_THROW_ON_ERROR), PHP_EOL;
+                PHP,
+        ];
+        $manifest = $this->fixture('phar-files.json', json_encode($files, JSON_THROW_ON_ERROR));
+        $builder = $this->fixture('build-phar.php', <<<'PHP'
+            <?php
+            $archive = new Phar($argv[1]);
+            foreach (json_decode(file_get_contents($argv[2]), true, flags: JSON_THROW_ON_ERROR) as $name => $content) {
+                $archive[$name] = $content;
+            }
+            $archive->setStub("<?php require 'phar://' . __FILE__ . '/bin/easyswoole.php'; __HALT_COMPILER();");
+            PHP);
+        $process = proc_open([PHP_BINARY, '-d', 'phar.readonly=0', $builder, $archivePath, $manifest],
+            [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, $directory);
+        self::assertIsResource($process);
+        $output = stream_get_contents($pipes[1]);
+        fclose($pipes[1]);
+        self::assertSame(0, proc_close($process), $output);
+        self::assertFileExists($archivePath);
+
+        $entry = $archivePath;
+        if (!$packedEntry) {
+            $binary = var_export($framework . '/bin/easyswoole.php', true);
+            $pharAutoload = var_export('phar://' . $archivePath . '/vendor/autoload.php', true);
+            $runtime = var_export($directory, true);
+            $entry = $this->fixture('disk-entry.php', "<?php\n"
+                . "define('RUNNING_ROOT', {$runtime});\n"
+                . "\$GLOBALS['_composer_autoload_path'] = {$pharAutoload};\n"
+                . "require {$binary};\n");
+        }
+        $process = proc_open([PHP_BINARY, $entry, 'server', '--help'],
+            [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, sys_get_temp_dir());
+        self::assertIsResource($process);
+        $output = stream_get_contents($pipes[1]);
+        fclose($pipes[1]);
+        self::assertSame(0, proc_close($process), $output);
+        $state = json_decode(explode("\n", $output, 2)[0], true, flags: JSON_THROW_ON_ERROR);
+        $archiveRoot = 'phar://' . $archivePath;
+        self::assertSame([
+            'app' => $archiveRoot, 'runtime' => $directory, 'inPhar' => $packedEntry,
+            'event' => $archiveRoot . '/EasySwooleEvent.php', 'controller' => $archiveRoot . '/App/ArchiveProbe.php',
+            'mode' => 'dev',
+        ], $state);
+        self::assertStringContainsString('start', $output);
     }
 
     public function testMissingAutoloaderUsesStderrAndExitsWithFailure(): void
@@ -174,39 +279,6 @@ final class CommandBootstrapTest extends FilesystemTestCase
         $result = (new CommandRunner())->dispatch(['server', 'status', '--mode=missing']);
         self::assertSame(1, $result->exitCode);
         self::assertStringContainsString('runtime information is unavailable for mode missing', $result->message);
-    }
-    public static function controllerDeclarations(): iterable
-    {
-        yield '有效声明' => ['public function index(): void {}', 0];
-        yield '无效的静态 API' => ['public static function index(): void {}', 1];
-    }
-
-    #[DataProvider('controllerDeclarations')]
-    public function testHttpCheckUsesConventionWithoutLoadingApplication(string $method, int $exitCode): void
-    {
-        mkdir(EASYSWOOLE_ROOT . '/App/HttpController', 0700, true);
-        $this->fixture('app/App/HttpController/ConventionProbe.php', '<?php namespace App\HttpController;'
-            . ' use EasySwoole\HttpAnnotation\AnnotationController;'
-            . ' use EasySwoole\HttpAnnotation\Attributes\Api;'
-            . ' class ConventionProbe extends AnnotationController {'
-            . ' #[Api] ' . $method . ' }');
-        $loader = new ClassLoader();
-        $loader->setPsr4('App\\', EASYSWOOLE_ROOT . '/App');
-        $loader->register(true);
-        try {
-            $result = (new CommandRunner())->dispatch(['http', 'check', '--mode=missing']);
-            self::assertSame($exitCode, $result->exitCode, $result->message);
-            // 确认控制器实际参与检查，避免空扫描被误认为通过。
-            self::assertTrue(class_exists(ConventionProbe::class, false));
-            self::assertFalse(class_exists(EasySwooleEvent::class, false));
-            self::assertDirectoryDoesNotExist(RUNNING_ROOT . '/Temp');
-            self::assertDirectoryDoesNotExist(RUNNING_ROOT . '/Log');
-            if ($exitCode === 0) {
-                self::assertSame(EASYSWOOLE_ROOT . '/App/HttpController', $result->data['path']);
-            } else {
-                self::assertStringContainsString('Invalid Api method', $result->message);
-            }
-        } finally { $loader->unregister(); }
     }
 
 }

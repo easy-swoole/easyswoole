@@ -51,6 +51,33 @@ final class DefaultTriggerTest extends TestCase
         (new DefaultTrigger())->error('failure', $code, $location);
     }
 
+    public static function locationCalls(): iterable
+    {
+        yield '普通调用' => [false];
+        yield '内部函数回调' => [true];
+    }
+
+    #[DataProvider('locationCalls')]
+    public function testAutomaticLocationPointsAtCaller(bool $internal): void
+    {
+        $handler = $this->createMock(LoggerInterface::class);
+        $line = 0;
+        $handler->expects(self::once())->method('log')->with(
+            self::callback(static function (string $message) use (&$line): bool {
+                return $message === 'failure at file:' . __FILE__ . ' line:' . $line;
+            }), LogLevelEnum::ERROR, 'trigger'
+        )->willReturn(true);
+        $this->installLogger($handler);
+        $trigger = new DefaultTrigger();
+        if ($internal) {
+            $line = __LINE__ + 1;
+            array_map([$trigger, 'error'], ['failure']);
+        } else {
+            $line = __LINE__ + 1;
+            $trigger->error('failure');
+        }
+    }
+
     public function testThrowableIncludesLocationAndCustomCategory(): void
     {
         $exception = new RuntimeException('failure');

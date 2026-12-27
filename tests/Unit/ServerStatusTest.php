@@ -10,7 +10,6 @@ use EasySwoole\Command\Result\CommandResult as Result;
 use EasySwoole\EasySwoole\Ability\CommandRunner;
 use EasySwoole\EasySwoole\Internal\Bridge\Reply;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerCommand;
-use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerStatusAction as Server;
 use EasySwoole\EasySwoole\Test\Support\RuntimeStub;
 use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -22,9 +21,9 @@ final class ServerStatusTest extends TestCase
     private function execute(mixed $data, string $status = 'ok'): Result
     {
         $package = new Reply($status, 'Bridge unavailable', $data);
-        $command = new Server(new RuntimeStub([$package]));
+        $command = new ServerCommand(new RuntimeStub([$package]));
         $app = new Application();
-        $app->addCommand(new ServerCommand(['status' => $command]));
+        $app->addCommand($command);
         return $app->dispatch(['server', 'status']);
     }
 
@@ -163,11 +162,10 @@ final class ServerStatusTest extends TestCase
     public function testRequestExceptionReachesCommandRunnerObserver(): void
     {
         $error = new RuntimeException('connection error', 0, new LogicException('original cause'));
-        $action = new Server(new RuntimeStub([$error]));
+        $command = new ServerCommand(new RuntimeStub([$error]));
         $runner = new class extends CommandRunner {
             protected function initializeRuntime(?string $mode): void {}
         };
-        $command = new ServerCommand(['status' => $action]);
         $runner->registry()->replace($command->definition(), static fn () => $command);
         $events = [];
         $runner->onException(static function (ExceptionEvent $event) use (&$events): void {

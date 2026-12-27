@@ -25,7 +25,14 @@ final class TriggerTest extends TestCase
         self::assertSame(42, $location->getLine());
     }
 
-    public function testAutomaticLocationPointsAtCaller(): void
+    public static function locationCalls(): iterable
+    {
+        yield '普通调用' => [false];
+        yield '内部函数回调' => [true];
+    }
+
+    #[DataProvider('locationCalls')]
+    public function testAutomaticLocationPointsAtCaller(bool $internal): void
     {
         $handler = $this->createMock(TriggerInterface::class);
         $line = 0;
@@ -34,8 +41,13 @@ final class TriggerTest extends TestCase
                 return $location->getFile() === __FILE__ && $location->getLine() === $line;
             }));
         $trigger = new Trigger($handler);
-        $line = __LINE__ + 1;
-        $trigger->error('failure');
+        if ($internal) {
+            $line = __LINE__ + 1;
+            array_map([$trigger, 'error'], ['failure']);
+        } else {
+            $line = __LINE__ + 1;
+            $trigger->error('failure');
+        }
     }
 
     public static function callbackResults(): iterable

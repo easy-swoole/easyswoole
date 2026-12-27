@@ -74,6 +74,9 @@ final class ConfigTest extends FilesystemTestCase
         self::assertTrue($config->loadDir($this->directory));
         self::assertSame(1, $config->getConf('first'));
         self::assertSame(2, $config->getConf('second'));
+        $config->clear();
+        self::assertTrue($config->loadDir($this->directory));
+        self::assertSame(['first' => 1, 'second' => 2], $config->toArray());
     }
 
     public function testIniSectionsMergeAndReplace(): void
@@ -150,13 +153,31 @@ final class ConfigTest extends FilesystemTestCase
         self::assertSame(['port' => '3307'], $config->getConf('database'));
     }
 
-    public function testRepeatedFileLoadCurrentlyReturnsFalse(): void
+    public function testRepeatedFileLoadReappliesConfiguration(): void
     {
-        $path = $this->fixture('once.php', '<?php return ["enabled" => true];');
+        $path = $this->fixture('reload.php', '<?php return ["enabled" => true];');
         $config = new Config();
         self::assertTrue($config->loadFile($path));
-        // Characterization: require_once returns true rather than the array on the second call.
-        self::assertFalse($config->loadFile($path));
-        self::assertTrue($config->getConf('enabled'));
+        $config->setConf('enabled', false);
+        $config->setConf('keep', true);
+        self::assertTrue($config->loadFile($path));
+        self::assertSame(['enabled' => true, 'keep' => true], $config->toArray());
+
+        self::assertTrue($config->loadFile($path, false));
+        self::assertSame(['enabled' => true], $config->toArray());
+        $config->clear();
+        self::assertTrue($config->loadFile($path));
+        self::assertSame(['enabled' => true], $config->toArray());
+    }
+
+    public function testMultipleInstancesCanLoadTheSameFile(): void
+    {
+        $path = $this->fixture('shared.php', '<?php return ["enabled" => true];');
+        $first = new Config();
+        $second = new Config();
+        self::assertTrue($first->loadFile($path));
+        self::assertTrue($second->loadFile($path));
+        self::assertSame(['enabled' => true], $first->toArray());
+        self::assertSame(['enabled' => true], $second->toArray());
     }
 }
