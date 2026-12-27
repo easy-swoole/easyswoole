@@ -342,9 +342,10 @@ final class CommandBootstrapTest extends FilesystemTestCase
 
     public function testReloadReceiptStatesNativeWorkerScopeAndRetainsSigusr1(): void
     {
+        $this->fixture('runtime/produce.php', '<?php return [];');
         $pid = getmypid();
         $pidFile = $this->fixture('runtime/custom.pid', (string) $pid);
-        $instance = new RuntimeInstance(RUNNING_ROOT, 'produce');
+        $instance = new RuntimeInstance(RUNNING_ROOT . '/Temp', 'produce');
         $instance->acquire();
         $instance->publish(['masterPid' => $pid, 'pidFile' => $pidFile, 'socketPath' => '/tmp/unused.sock']);
         $server = new class extends ServerControlService {
@@ -374,6 +375,7 @@ final class CommandBootstrapTest extends FilesystemTestCase
 
     public function testMissingEventReturnsExecutionFailure(): void
     {
+        $this->fixture('runtime/dev.php', '<?php return [];');
         $result = (new CommandRunner())->dispatch(['server', 'status']);
         self::assertSame(1, $result->exitCode);
         self::assertStringContainsString('runtime information is unavailable', $result->message);
@@ -384,7 +386,7 @@ final class CommandBootstrapTest extends FilesystemTestCase
         $this->fixture('runtime/EasySwooleEvent.php', '<?php');
         $result = (new CommandRunner())->dispatch(['server', 'status', '--mode=missing']);
         self::assertSame(1, $result->exitCode);
-        self::assertStringContainsString('runtime information is unavailable for mode missing', $result->message);
+        self::assertStringContainsString('can not load config file missing.php', $result->message);
     }
 
 }

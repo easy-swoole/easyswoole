@@ -20,7 +20,8 @@ abstract class FrameworkTestCase extends FilesystemTestCase
                 public static function mainServerCreate($events): void {}
             }
             PHP);
-        define('EASYSWOOLE_TEMP_DIR', '/tmp');
+        define('EASYSWOOLE_TEMP_DIR', $this->directory . '/temp');
+        mkdir(EASYSWOOLE_TEMP_DIR, 0700);
         Config::getInstance()->load(['SERVER_NAME' => 'CustomApp']);
     }
 }

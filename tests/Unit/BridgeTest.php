@@ -58,18 +58,19 @@ final class BridgeTest extends FilesystemTestCase
     public function testBridgeProcessHasStableRuntimeIdentityAndDefaultPacketSize(): void
     {
         define('EASYSWOOLE_TEMP_DIR', '/tmp');
-        $bridge = new BridgeProcess(new RuntimeInstance(RUNNING_ROOT, 'produce'), $this->createStub(BaseService::class), new Bridge());
+        $bridge = new BridgeProcess(new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'produce'), $this->createStub(BaseService::class), new Bridge());
         self::assertSame('easyswoole.bridge', $bridge->getConfig()->getProcessId());
         self::assertSame('CustomApp.produce.Bridge', $bridge->getConfig()->getProcessName());
-        self::assertStringStartsWith('/tmp/bridge-', $bridge->getConfig()->getSocketFile());
+        self::assertSame('/tmp/CustomApp.produce.Bridge.sock', $bridge->getConfig()->getSocketFile());
         self::assertSame(4 * 1024 * 1024, $bridge->maxPacketSize);
     }
 
     public static function socketPaths(): iterable
     {
-        yield '完整路径恰好 100 字节' => ['/' . str_repeat('a', 70), true];
-        yield '完整路径超过 100 字节' => ['/' . str_repeat('a', 71), false];
-        yield '按 UTF-8 字节数限制' => ['/' . str_repeat('中', 24), false];
+        $length = 100 - strlen('/CustomApp.dev.Bridge.sock') - 1;
+        yield '完整路径恰好 100 字节' => ['/' . str_repeat('a', $length), true];
+        yield '完整路径超过 100 字节' => ['/' . str_repeat('a', $length + 1), false];
+        yield '按 UTF-8 字节数限制' => ['/' . str_repeat('中', 26), false];
     }
 
     #[DataProvider('socketPaths')]
@@ -80,7 +81,7 @@ final class BridgeTest extends FilesystemTestCase
             $this->expectException(InvalidArgumentException::class);
             $this->expectExceptionMessage('Bridge unix socket path must not exceed 100 bytes');
         }
-        $bridge = new BridgeProcess(new RuntimeInstance(RUNNING_ROOT, 'dev'), $this->createStub(BaseService::class), new Bridge());
+        $bridge = new BridgeProcess(new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'dev'), $this->createStub(BaseService::class), new Bridge());
         self::assertSame(100, strlen($bridge->getConfig()->getSocketFile()));
     }
 
@@ -101,14 +102,14 @@ final class BridgeTest extends FilesystemTestCase
         Config::getInstance()->setConf('BRIDGE.maxPacketSize', $value);
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('BRIDGE.maxPacketSize must be a positive integer');
-        new BridgeProcess(new RuntimeInstance(RUNNING_ROOT, 'dev'), $this->createStub(BaseService::class), new Bridge());
+        new BridgeProcess(new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'dev'), $this->createStub(BaseService::class), new Bridge());
     }
 
     public function testCustomPositivePacketSizeIsPreserved(): void
     {
         define('EASYSWOOLE_TEMP_DIR', '/tmp');
         Config::getInstance()->setConf('BRIDGE.maxPacketSize', 8192);
-        $bridge = new BridgeProcess(new RuntimeInstance(RUNNING_ROOT, 'dev'), $this->createStub(BaseService::class), new Bridge());
+        $bridge = new BridgeProcess(new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'dev'), $this->createStub(BaseService::class), new Bridge());
         self::assertSame(8192, $bridge->maxPacketSize);
     }
 }

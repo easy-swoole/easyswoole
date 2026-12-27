@@ -20,6 +20,8 @@ use UnexpectedValueException;
 /** 定时任务组命令，暂停、恢复和立即执行共用目标选择流程。 */
 class CrontabCommand implements CommandInterface
 {
+    private ?Input $runtimeInput = null;
+
     public function __construct(private ?BridgeClient $runtime = null) {}
 
     public static function createDefinition(): CommandDefinition
@@ -85,7 +87,12 @@ class CrontabCommand implements CommandInterface
 
     public function execute(Input $input, Console $console): CommandResult
     {
-        $runtime = $this->runtime ?? Bridge::getInstance()->client($input->option('mode') ?? 'dev');
+        // 同一次 watch 复用定位结果；下一次分发（包括相同模式）重新读取配置。
+        if ($this->runtime === null || ($this->runtimeInput !== null && $this->runtimeInput !== $input)) {
+            $this->runtime = Bridge::getInstance()->client($input->option('mode') ?? 'dev');
+            $this->runtimeInput = $input;
+        }
+        $runtime = $this->runtime;
         return match ($input->action()) {
             'show' => $this->show($runtime),
             'stop', 'resume', 'runJobNow' => $this->task($input, $console, $runtime),

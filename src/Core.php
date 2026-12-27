@@ -122,7 +122,7 @@ class Core
                 . 'use MAIN_SERVER.TASK.workerNum to configure EasySwoole task processes instead.'
             );
         }
-        $this->runtimeInstance = new RuntimeInstance(RUNNING_ROOT, $this->runMode);
+        $this->runtimeInstance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, $this->runMode);
         $this->runtimeInstance->acquire();
         try {
             ServerManager::getInstance()->createSwooleServer(
@@ -152,13 +152,8 @@ class Core
     private function sysDirectoryInit(): void
     {
         //创建临时目录    请以绝对路径，不然守护模式运行会有问题
-        $tempDir = Config::getInstance()->getConf('TEMP_DIR');
-        if (empty($tempDir)) {
-            $tempDir = RUNNING_ROOT . '/Temp';
-            Config::getInstance()->setConf('TEMP_DIR', $tempDir);
-        } else {
-            $tempDir = rtrim($tempDir, '/');
-        }
+        $tempDir = Config::getInstance()->tempDir();
+        Config::getInstance()->setConf('TEMP_DIR', $tempDir);
         if (!is_dir($tempDir)) {
             if (!mkdir($tempDir, 0777, true) && !is_dir($tempDir)) {
                 throw new RuntimeException('cannot create temporary directory');
@@ -385,14 +380,7 @@ class Core
 
     public function loadEnv(): void
     {
-        $file = RUNNING_ROOT . "/{$this->runMode}.php";
-        if (!file_exists($file)) {
-            $file = EASYSWOOLE_ROOT . "/{$this->runMode}.php";
-            if(!file_exists($file)){
-                throw new RuntimeException("can not load config file {$this->runMode}.php");
-            }
-        }
-        Config::getInstance()->loadFile($file);
+        Config::getInstance()->loadMode($this->runMode);
     }
 
     private function extraHandler(): void

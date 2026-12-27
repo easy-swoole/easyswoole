@@ -13,17 +13,17 @@ use Swoole\Coroutine\Socket;
 use Throwable;
 use UnexpectedValueException;
 
-/** 固定项目与模式的本机管理客户端，不初始化应用或缓存服务实例。 */
+/** 显式指定 TEMP_DIR 和模式的本机管理客户端，不读取配置或缓存服务实例。 */
 class BridgeClient
 {
     /** 目标在构造时确定，运行描述在每次请求时重新读取。 */
-    public function __construct(public readonly string $root, public readonly string $mode) {}
+    public function __construct(public readonly string $tempDir, public readonly string $mode) {}
 
     /** expectedRunId 校验选择时的服务实例；arguments 仅包含业务参数。 */
     public function call(string $action, array $arguments = [], float $timeout = 3, ?string $expectedRunId = null): BridgeReply
     {
         $deadline = Deadline::after($timeout);
-        $description = (new RuntimeInstance($this->root, $this->mode))->read();
+        $description = (new RuntimeInstance($this->tempDir, $this->mode))->read();
         return $this->run(static function () use ($action, $arguments, $deadline, $description, $expectedRunId): BridgeReply {
             $socket = new Socket(AF_UNIX, SOCK_STREAM);
             $sent = false;

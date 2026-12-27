@@ -10,7 +10,7 @@ use RuntimeException;
 
 final class RuntimeInstanceTest extends FilesystemTestCase
 {
-    public function testOnlyOneInstanceOwnsRootAndMode(): void
+    public function testOnlyOneInstanceOwnsTempDirectoryAndMode(): void
     {
         $first = new RuntimeInstance($this->directory, 'dev');
         $second = new RuntimeInstance($this->directory, 'dev');

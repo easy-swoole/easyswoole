@@ -15,7 +15,8 @@ abstract class FilesystemTestCase extends TestCase
 
     protected function setUp(): void
     {
-        $this->directory = sys_get_temp_dir() . '/easyswoole-unit-' . bin2hex(random_bytes(8));
+        // 使用较短的独立目录，避免系统临时目录前缀占满 Unix Socket 的路径预算。
+        $this->directory = '/tmp/easyswoole-unit-' . bin2hex(random_bytes(8));
         mkdir($this->directory, 0700);
     }
 

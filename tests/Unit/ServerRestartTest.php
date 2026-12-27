@@ -27,6 +27,7 @@ final class ServerRestartTest extends FilesystemTestCase
     {
         parent::setUp();
         $this->createProjectRoots();
+        $this->fixture('runtime/dev.php', '<?php return [];');
     }
 
     public static function restartOptions(): iterable
@@ -60,7 +61,7 @@ final class ServerRestartTest extends FilesystemTestCase
             }
             PHP);
         $pidFile = $this->fixture('runtime/custom.pid', '123');
-        $instance = new RuntimeInstance(RUNNING_ROOT, $mode);
+        $instance = new RuntimeInstance(RUNNING_ROOT . '/Temp', $mode);
         $instance->acquire();
         $instance->publish(['masterPid' => getmypid(), 'pidFile' => $pidFile, 'socketPath' => '/tmp/unused.sock']);
         $server = new class($instance) extends ServerControlService {
@@ -93,7 +94,7 @@ final class ServerRestartTest extends FilesystemTestCase
             $result = $runner->dispatch(['server', 'restart', ...$options], $console);
             self::assertSame('stop before creating server', $result->message);
             self::assertSame(1, $result->exitCode);
-            self::assertSame("stop\nevent-loaded\nconfig\ninitialize\nstart\n", file_get_contents(RUNNING_ROOT . '/order'));
+            self::assertSame("config\nstop\nevent-loaded\nconfig\ninitialize\nstart\n", file_get_contents(RUNNING_ROOT . '/order'));
             self::assertSame($mode, Core::getInstance()->runMode());
             self::assertSame($expectedDaemon, Config::getInstance()->getConf('MAIN_SERVER.SETTING.daemonize'));
             self::assertCount(1, $server->calls);
@@ -104,7 +105,7 @@ final class ServerRestartTest extends FilesystemTestCase
             self::assertFalse($server->calls[0][3], '停止旧服务前不能构造 Core 或载入应用事件');
             self::assertStringContainsString('server stopped for pid 123; restarting', $console->messages[0]);
             // 重启等待阶段的临时占用已释放，正常 createServer 仍可重新获取。
-            $probe = new RuntimeInstance(RUNNING_ROOT, $mode);
+            $probe = new RuntimeInstance(RUNNING_ROOT . '/Temp', $mode);
             $probe->acquire();
             $probe->release();
         } finally {
@@ -124,7 +125,7 @@ final class ServerRestartTest extends FilesystemTestCase
     public function testStopForwardsTimeoutWithoutInitializingApplication(array $options, float $timeout, bool $force): void
     {
         $pidFile = $this->fixture('runtime/custom.pid', '123');
-        $instance = new RuntimeInstance(RUNNING_ROOT, 'dev');
+        $instance = new RuntimeInstance(RUNNING_ROOT . '/Temp', 'dev');
         $instance->acquire();
         $instance->publish(['masterPid' => getmypid(), 'pidFile' => $pidFile, 'socketPath' => '/tmp/unused.sock']);
         $server = new class extends ServerControlService {
@@ -150,7 +151,7 @@ final class ServerRestartTest extends FilesystemTestCase
     public function testRestartDoesNotResetBudgetAfterStoppingMaster(): void
     {
         $pidFile = $this->fixture('runtime/custom.pid', '123');
-        $instance = new RuntimeInstance(RUNNING_ROOT, 'dev');
+        $instance = new RuntimeInstance(RUNNING_ROOT . '/Temp', 'dev');
         $instance->acquire();
         $instance->publish(['masterPid' => getmypid(), 'pidFile' => $pidFile, 'socketPath' => '/tmp/unused.sock']);
         $server = new class($instance) extends ServerControlService {
@@ -185,7 +186,7 @@ final class ServerRestartTest extends FilesystemTestCase
     public function testStopFailureDoesNotInitializeOrStartNewApplication(): void
     {
         $pidFile = $this->fixture('runtime/custom.pid', '123');
-        $instance = new RuntimeInstance(RUNNING_ROOT, 'dev');
+        $instance = new RuntimeInstance(RUNNING_ROOT . '/Temp', 'dev');
         $instance->acquire();
         $instance->publish(['masterPid' => getmypid(), 'pidFile' => $pidFile, 'socketPath' => '/tmp/unused.sock']);
         $server = new class extends ServerControlService {

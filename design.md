@@ -33,7 +33,7 @@
 | `sysDirectoryInit()`，private | 创建 Temp/Log，定义对应常量，补默认模式 PID 文件和 Swoole 日志路径 | 保留配置来源和默认值；继续早于用户 initialize，目录配置需在准备前完成 |
 | `registerErrorHandler()`，private | 配置 display_errors/error_reporting、Logger、Trigger、PHP 错误处理器与 shutdown 回调 | 保留现有 DI 和配置入口；不因 Bridge 查询修改调用方的全局 PHP 错误处理 |
 | `registerDefaultCallBack()`，private | 装配 HTTP 请求入口；登记旧 worker 表、每秒心跳及退出清理；managerStart 仅命名 | HTTP 与 Reporter 默认回调直接登记到 EventRegister，不新增不可覆盖的内部回调层 |
-| `loadEnv()`，public | 运行根优先、应用根回退加载模式 PHP 配置到 Config，缺失报错 | 保留方法及解析规则；运行实例发现不通过重新执行该流程完成 |
+| `loadEnv()`，public | 运行根优先、应用根回退加载模式 PHP 配置到 Config，缺失报错 | 保留入口，复用 Config::loadMode；管理命令使用独立 Config 读取定位信息，不执行 Core 初始化 |
 | `extraHandler()`，private | 依次调用 Task.attachToServer、旧 Manager.attachToServer、Bridge.attachServer、Crontab.attachToServer | 改成向全局 Registry 登记 Task、Crontab、Bridge，再由 Registry 统一挂载 |
 | `setProcessName(string $processName = '')`，protected | 忽略空名称，跳过 Darwin/CYGWIN/WINNT，优先 cli_set_process_title，再尝试 swoole_set_process_name | 保留平台行为，不把显示名称当作进程实例身份 |
 
@@ -103,14 +103,18 @@ Composer 代理继续引入框架包内的 `bin/easyswoole.php`。自动加载�
 | --- | --- |
 | 帮助、参数检查 | 自动加载和轻量注册，可显示项目自定义命令 |
 | 安装 | 基础路径与必要文件操作，不要求已存在事件和业务配置 |
-| Bridge 查询与变更 | 组定义 runtime=false，从固定运行描述定位实例，不重跑应用 initialize |
+| Bridge 查询与变更 | 组定义 runtime=false，仅读取模式配置确定 TEMP_DIR，再从运行描述定位实例，不重跑应用 initialize |
 | 普通业务与 HTTP 工具命令 | 默认执行 Core::initialize(mode)，再构造命令与执行 |
 | server start | 配置、应用 initialize、Server 与进程装配 |
-| server restart | 先停止并确认旧实例锁释放，再初始化、创建和启动新服务 |
+| server restart | 仅读取模式配置定位旧实例，停止并确认实例锁释放，再初始化、创建和启动新服务 |
 
 `bootstrap.php` 用于常量定义、命令 Provider 等轻量注册，解析命令前可能执行，因此不承诺帮助完全不加载项目代码。业务连接、进程登记等初始化放在应用初始化阶段，运行管理命令不重新触发。框架内的帮助和安装不依赖 `EasySwooleEvent.php`；项目自己的 bootstrap 应遵守轻量注册约定。
 
 普通命令默认初始化，元数据优先级为 action.runtime、command.runtime、默认 true。框架的安装和运行管理组显式标记 runtime=false，server start 的 action 标记 true；restart 继续在旧实例退出后自行初始化。模式使用已绑定的 mode，未定义或未提供时明确采用 dev，不把 null 交给 Core 沿用上次模式。CommandRunner 根据命令定义读取绑定后的 mode，不重复解析 argv；需要选择环境的自定义命令在定义中声明 mode 选项。完整初始化位于命令工厂和业务执行前、watch 循环外。帮助与输入校验提前返回；需要数据库的业务检查放在 execute，依赖初始化资源的构造使用现有延迟工厂。bootstrap 只注入定义与工厂，不依赖业务连接。PHP 调用者仍自行负责重复初始化边界，不增加 Core 重复调用防护、环境切换重建、通用流水线、策略接口或上下文层。
+
+模式配置读取直接复用现有 Config::loadMode(mode)，查找顺序保持 RUNNING_ROOT 优先、EASYSWOOLE_ROOT 回退；Config::tempDir() 统一处理默认 RUNNING_ROOT/Temp 和尾斜线，不创建目录。Core::loadEnv() 沿用公开入口，加载到全局配置；管理命令使用新的 Config 实例读取，不污染已初始化应用的配置，也不设置 EASYSWOOLE_TEMP_DIR 等全局常量。这里的“只读配置”仍会执行 PHP 配置文件自身代码，配置文件应只组织配置，不依赖用户 initialize 已执行。
+
+运行管理不加载事件文件，不创建日志目录、Registry 或 Task/Crontab 实例，模式配置不存在时直接报告配置缺失。描述或 TEMP_DIR 不存在时查询直接失败，不为了查询创建目录。帮助、安装及非法输入继续提前返回；独立配置读取不引入新生命周期、加载器类或初始化策略枚举。
 
 ## 统一进程注册器
 
@@ -232,11 +236,27 @@ Task 和 Crontab 的业务操作调用组件公开方法。操作目标、代次
 
 无参数显示命令列表，仅传组名显示 action 与选项帮助。各层 `--help` 继续检查未知选项，跳过必填和值校验，使用 Command 自身的帮助、拼写建议和颜色能力。JSON 输出沿用 Console 配置，当前未注册全局 `--json` 参数。主框架在统一 bin 入口识别独立的 `--no-interaction` 开关并从本次参数中移除，向 CommandRunner 传入 Console(allowInteraction: false)；未传开关时保持默认行为。入口遵守 `--` 字面参数边界，不修改选项值中的同名文本，不接受该开关的赋值形式。Command 组件、各组参数定义和解析流程保持不变，PHP 直接调用仍显式传入 Console 控制交互。选择、确认与安装使用既有无交互分支，已有文件保留；实时刷新沿用 Console::live() 的禁用检查，`--watch` 与该开关组合直接失败，不自动降级。
 
-`server restart` 先从指定模式的运行描述读取实际 pidFile，复用 ServerControlService::stop() 发送信号和等待 Master 退出，再通过 RuntimeInstance::acquire(timeout) 等待旧服务继承的实例锁句柄全部释放；两步共用由 --timeout 指定的 Deadline，默认 15 秒。普通启动 acquire() 默认不等待，重复启动仍立即拒绝。重启确认锁可获取后释放临时句柄，再清理 OPcache、调用既有 Core::initialize(mode)、createServer()、start()；Core 自己重新获取占用锁。restart 不提前使用 runtime 元数据初始化应用，不增加启动阶段或对外事件。运行描述/PID 缺失、停止或等待失败时直接返回失败，不自动改为 start。默认 --mode=dev、--d=true，不根据旧服务猜测生产模式；可显式指定 --mode=produce，--d=false 覆盖配置进入前台，--force 沿用 SIGKILL。此处等待旧实例退出，不等待新管理入口就绪。stop/restart 的 --timeout 必须为正的有限秒数，支持小数；非法值在命令构造和发信号前拒绝。并行运维操作仍由调用者协调。
+`server restart` 先使用独立 Config 读取指定模式配置确定 TEMP_DIR，再从该目录的运行描述读取旧实例实际 pidFile，复用 ServerControlService::stop() 发送信号和等待 Master 退出，再通过 RuntimeInstance::acquire(timeout) 等待旧服务继承的实例锁句柄全部释放；两步共用由 --timeout 指定的 Deadline，默认 15 秒。普通启动 acquire() 默认不等待，重复启动仍立即拒绝。重启确认锁可获取后释放临时句柄，再清理 OPcache、调用既有 Core::initialize(mode)、createServer()、start()；Core 自己重新获取占用锁。restart 不提前使用 runtime 元数据初始化应用，不增加启动阶段或对外事件。运行描述/PID 缺失、停止或等待失败时直接返回失败，不自动改为 start。默认 --mode=dev、--d=true，不根据旧服务猜测生产模式；可显式指定 --mode=produce，--d=false 覆盖配置进入前台，--force 沿用 SIGKILL。此处等待旧实例退出，不等待新管理入口就绪。stop/restart 的 --timeout 必须为正的有限秒数，支持小数；非法值在命令构造和发信号前拒绝。并行运维操作仍由调用者协调。
 
 ### 运行实例的定位
 
-运行描述固定为 `RUNNING_ROOT/.easyswoole/{mode}.json`，仅根据运行根和命令模式定位，不受应用 initialize 中的 SERVER_NAME 或 TEMP_DIR 调整影响。同一运行根、同一模式定义一个实例身份，只允许一个活实例。
+运行描述固定为 `TEMP_DIR/.easyswoole/{mode}.json`，实例占用和发布清理短锁也位于该子目录。同一 TEMP_DIR、同一模式定义一个实例身份，只允许一个活实例。RuntimeInstance 显式接收 tempDir 和 mode，只负责文件占用、发布、读取和清理，不读取项目配置。Core 传入启动阶段已确定的 EASYSWOOLE_TEMP_DIR，管理命令传入独立模式配置解析出的目录。
+
+TEMP_DIR 支持代码目录之外的绝对路径，未配置时默认 RUNNING_ROOT/Temp。不同项目使用各自目录；Task/Crontab 的 Socket 和默认 mode.pid 同样受目录及命名约定约束，不仅对 JSON 做哈希隔离。TEMP_DIR 在模式配置中指定，并在 sysDirectoryInit 阶段确定；用户 initialize 执行时目录已准备，不支持在其中迁移运行目录。TEMP_DIR 在运行期间保持稳定，修改前先停止旧实例，再修改并启动；不在代码目录建立定位索引，不搜索旧目录或自动接管其他目录的实例。
+
+```text
+TEMP_DIR/
+├── dev.pid
+├── EasySwoole.dev.Bridge.sock
+├── EasySwoole.dev.TaskWorker.0.sock
+├── EasySwoole.dev.CrontabWorker.normal.sock
+└── .easyswoole/
+    ├── dev.json
+    ├── dev.instance.lock
+    └── dev.lock
+```
+
+Bridge Socket 使用 `{SERVER_NAME}.{mode}.Bridge.sock`，与 Task、Crontab 的服务名与模式规则一致，完整路径继续受 100 字节限制。CLI 仅使用描述中的 socketPath 连接 Bridge，不创建 Task/Crontab 或自行计算其 Socket 地址；Bridge 在运行进程内调用已装配的组件。显式 pid_file 配置继续生效，管理操作使用描述中的实际路径；服务名或 pid_file 后来改变，不会让旧实例定位转而推算新路径。
 
 `Core::createServer()` 在创建 Swoole 服务、挂载和启动组件进程前，对稳定的 `{mode}.instance.lock` 取得非阻塞独占锁；已被占用就直接报告实例正在运行，不覆盖现有描述或 Socket。占用覆盖该次服务的生命周期，守护化及 fork 后继续保持；子进程不主动 LOCK_UN，关闭自己的继承句柄即可，避免一个子进程退出释放仍活跃服务的占用。启动失败或服务结束时关闭所持句柄，锁文件不删除。不为重复启动增加自动停旧实例或改名重试流程。
 
@@ -324,7 +344,7 @@ Scheduler 进程重启继续使用本服务共享表中的暂停、动态规则�
 
 运行管理通道是内部管理入口，使用 Process 的 Unix Socket 进程，与其他自定义进程登记到同一个全局注册器。Bridge 启动、重启或服务退出期间允许暂不可连接，不承诺持续可用；客户端按本次调用结果返回。客户端、协议处理、服务进程和具体运行操作分别承担明确职责。
 
-请求携带动作名称和普通数据，使用长度头与 JSON 传输，动作通过显式注册表分发。协议设置可配置的包大小上限，客户端和服务端检查完整读写。Unix Socket 位于运行临时目录，权限遵从进程现有 umask 与部署目录访问控制；Bridge 不主动 chmod 或调整 umask。父进程构造 BridgeProcess 时校验完整 Socket 路径不超过 100 字节，并校验 BRIDGE.maxPacketSize 为正整数，配置不合法直接报错。CLI 滚动等待、BridgeClient 和协议收发统一使用 Internal\Deadline；以单调时钟记录截止时间，remaining() 只返回正的剩余预算，耗尽直接抛出超时异常。BridgeClient 的定位读取、协程调度、连接、完整读写与结果等待共用一次预算；Bridge 读取请求后确定调用时限时沿用接收起点，不重新开始计时。跨进程仍传输相对超时秒数，不传递 Deadline 对象或单调时钟绝对值。涉及 Bridge 自身退出的操作，需要安排应答与退出顺序。
+请求携带动作名称和普通数据，使用长度头与 JSON 传输，动作通过显式注册表分发。协议设置可配置的包大小上限，客户端和服务端检查完整读写。Unix Socket 位于 TEMP_DIR，Bridge 名称为 SERVER_NAME.mode.Bridge.sock，权限遵从进程现有 umask 与部署目录访问控制；Bridge 不主动 chmod 或调整 umask。父进程构造 BridgeProcess 时校验完整 Socket 路径不超过 100 字节，并校验 BRIDGE.maxPacketSize 为正整数，配置不合法直接报错。CLI 滚动等待、BridgeClient 和协议收发统一使用 Internal\Deadline；以单调时钟记录截止时间，remaining() 只返回正的剩余预算，耗尽直接抛出超时异常。BridgeClient 的定位读取、协程调度、连接、完整读写与结果等待共用一次预算；Bridge 读取请求后确定调用时限时沿用接收起点，不重新开始计时。跨进程仍传输相对超时秒数，不传递 Deadline 对象或单调时钟绝对值。涉及 Bridge 自身退出的操作，需要安排应答与退出顺序。
 
 客户端负责通信，服务进程复用 Process 的 Socket 生命周期，协议代码处理帧，运行方法处理明确的业务操作。以上是职责边界，不预设每项各建一个接口或独立类。旧的反射分发、外部 `Package` 和 `StatusEnum` 调用切换为显式动作映射和公开 BridgeReply 回复，不提供远程执行任意命令或方法的入口。
 
@@ -352,7 +372,7 @@ Bridge::getInstance()->register('app.stats', static function (array $arguments):
 use EasySwoole\EasySwoole\Ability\Bridge;
 
 $client = Bridge::getInstance()->client();          // Core 当前模式。
-$produce = Bridge::getInstance()->client('produce'); // 显式模式，不初始化 Core。
+$produce = Bridge::getInstance()->client('produce'); // 仅读取该模式配置，不初始化 Core。
 $reply = $client->call('app.stats', ['scope' => 'cache']);
 ```
 
@@ -361,11 +381,13 @@ $reply = $client->call('app.stats', ['scope' => 'cache']);
 ```php
 use EasySwoole\EasySwoole\Runtime\BridgeClient;
 
-$client = new BridgeClient(root: '/srv/my-project', mode: 'produce');
+$client = new BridgeClient(tempDir: '/data/my-project-runtime', mode: 'produce');
 $reply = $client->call('app.stats');
 ```
 
-项目根和模式在客户端构造时固定，未提供 `setMode()`；Ability\Bridge 不缓存默认客户端或另外保存当前模式。框架命令每次执行按 `--mode` 创建本次客户端，重复 dispatch 或 watch 不会沿用其他模式的目标。每次调用重新读取 `{root}/.easyswoole/{mode}.json` 中的实际 socketPath 和 runId，不从当前 TEMP_DIR、SERVER_NAME 推算服务地址，也不缓存上次实例。
+TEMP_DIR 和模式在客户端构造时固定，未提供 setMode()，客户端本身不读取项目配置。Ability\Bridge::client() 无参数时使用已初始化应用的实际 EASYSWOOLE_TEMP_DIR 和 Core 当前模式；显式传模式时使用独立 Config 读取该模式的 TEMP_DIR，不要求应用或事件文件已初始化。Ability\Bridge 不缓存默认客户端或另外保存当前模式。
+
+框架命令按本次只读 Input 的身份复用客户端，同一次 watch 只读取一次模式配置；下一次 dispatch（包括相同模式）重新创建客户端，避免跨调用或跨模式沿用旧目录。显式注入的客户端仍直接使用。每次 BridgeClient::call() 重新读取 `{tempDir}/.easyswoole/{mode}.json` 中的实际 socketPath 和 runId，不按服务名重新推算地址，也不缓存上次实例。独立管理程序直接传目录和模式，无需加载主框架配置、Core 或注册业务动作。
 
 `call(string $action, array $arguments = [], float $timeout = 3, ?string $expectedRunId = null)` 的 arguments 只放业务数据。协议顶层的 runId 默认使用当前描述；操作先前快照时显式传入 expectedRunId，避免操作到重启后的新实例：
 
@@ -385,7 +407,7 @@ $client->call(
 
 业务拒绝通过回复表示，连接和协议错误由 BridgeClient 报告。明确区分请求尚未发送、运行侧拒绝和发送后结果未知；发送后断连或超时不自动重试变更，尤其不能自动重复 `runJobNow`。回复只包含业务数据与消息，不包含 ANSI 颜色、表格或确认提示。
 
-`server start` 保持本地启动，`server stop/reload` 从运行描述读取实际 `pidFile`，复用既有本地控制服务，不强制依赖 Bridge 存活，也不为找 PID 文件执行 Core 初始化。描述或 PID 文件缺失就返回现有失败流程，不扫描目录或自动重建配置。远程变更超时后不自动切成本地信号重复执行。涉及 Bridge 自身退出的请求先回复受理，再按退出顺序处理，不提前返回“已经退出”。
+`server start` 保持本地启动，`server stop/reload` 仅读取模式配置确定 TEMP_DIR，再从运行描述读取实际 `pidFile`，复用既有本地控制服务，不强制依赖 Bridge 存活，也不为找 PID 文件执行 Core 初始化。描述或 PID 文件缺失就返回现有失败流程，不扫描目录或自动重建配置。远程变更超时后不自动切成本地信号重复执行。涉及 Bridge 自身退出的请求先回复受理，再按退出顺序处理，不提前返回“已经退出”。
 
 Crontab 操作按前文公开接口映射执行；组件内固定等待不等于 Bridge 总预算。超时保留结果未知状态，由调用方决定后续查询。需要改变组件等待能力时通过组件公开接口处理，不在框架绕过协议或重做一套调度。
 
@@ -491,7 +513,7 @@ check 调用 AnnotationChecker::check(directory)，成功返回退出码 0 与�
 
 ## 根目录与部署
 
-沿用应用根目录 `EASYSWOOLE_ROOT` 和运行根目录 `RUNNING_ROOT` 的职责，由启动器独立提供并在包内统一使用。控制器、DTO 和项目模板来自应用目录，配置仍按运行根优先、应用根回退的既有规则加载；安装生成文件、运行描述、日志及其他可写资源位于运行目录。框架自带资源从包内定位，自动加载来源由启动器确定，不与两个根目录强制绑定。
+沿用应用根目录 `EASYSWOOLE_ROOT` 和运行根目录 `RUNNING_ROOT` 的职责，由启动器独立提供并在包内统一使用。控制器、DTO 和项目模板来自应用目录，配置仍按运行根优先、应用根回退的既有规则加载；安装生成文件位于运行根；实例描述、锁、默认 PID 和组件 Socket 位于 TEMP_DIR；日志遵从 LOG.dir 与显式 log_file 配置。只读项目部署时将 TEMP_DIR 配置到外部可写目录，并将 LOG.dir 配置到可写位置（例如 TEMP_DIR/Log）；默认 RUNNING_ROOT/Log 不变。文档构建产物仍通过 --output 指定可写位置。框架自带资源从包内定位，自动加载来源由启动器确定，不与两个根目录强制绑定。
 
 HTTP 运行时分发与自动加载按双根目录和 PHAR 路径验证，不因声明扫描受限而禁止包内运行服务。当前 Annotation 包内源码扫描不支持，采用构建前检查和生成文档；待组件修复反射与 PHAR 路径判断并通过回归后，再开放包内检查与文档生成。框架不绕过组件私有实现补一套路径解析。
 
@@ -507,7 +529,7 @@ Core 保留现有主流程方法和公开生命周期，协调 TCP、HTTP、WebS
 
 请求回调直接呈现执行顺序，构造失败只记录异常并返回，不尝试原生 500；已提交或 detach 后不再提交。入口不预检原生可写性，按 send() 的实际返回或异常记录提交失败。默认控制器约定由框架 Dispatcher 自身提供，业务属性和 DTO 由注解组件管理。文件拆分以最终实现的长度和测试边界判断。
 
-内置命令参考 3.8.1 的组命令组织：ServerCommand、ProcessCommand、TaskCommand、CrontabCommand、HttpCommand 各自集中声明 action 并通过 Input::action() 在组内处理；InstallCommand 直接执行安装。六个类直接实现 CommandInterface，删除 FrameworkCommand、FrameworkAction 和逐 action 的包装类。空 action 由 Command 组件统一展示分组帮助，定义读取不创建业务依赖，也不初始化 Core。BridgeClient 在每次执行 Bridge 操作时按输入模式准备，组命令不缓存首次创建的客户端，本地安装及 server start/stop/reload/restart 不创建它。
+内置命令参考 3.8.1 的组命令组织：ServerCommand、ProcessCommand、TaskCommand、CrontabCommand、HttpCommand 各自集中声明 action 并通过 Input::action() 在组内处理；InstallCommand 直接执行安装。六个类直接实现 CommandInterface，删除 FrameworkCommand、FrameworkAction 和逐 action 的包装类。空 action 由 Command 组件统一展示分组帮助，定义读取不创建业务依赖，也不初始化 Core。BridgeClient 在每次命令分发时按输入模式准备，同次 watch 复用、下一次分发重新定位，本地安装及 server start/stop/reload/restart 不创建它。
 
 ProcessCommand 直接持有列表、筛选和交互逻辑，运行标识来自本次查询快照，不保存在可变操作状态中；标签格式在组内复用。CrontabCommand 共用暂停、恢复和立即执行的选择、确认与批量提交流程。ProcessCommand 与 CrontabCommand 的确认直接复用 Console::confirm()，非法输入重新询问，默认否，EOF 取消。Crontab 的这三个任务操作统一返回按任务名索引的 code/message 结果数组，保留 unknown，不再将展示字符串放入单任务 data。TaskCommand 的滚动 reload 在 Worker 列表为空时明确失败，不等待或自动重试；正常重载直接输出进度并返回本次已完成的 Worker，不额外提供重载器、进度回调或完成结果读取接口。协议收发、运行实例文件和请求生命周期各有完整职责，继续保留；公开的 CommandRunner、Bridge、ProcessRegistry、TaskManager、Crontab 入口及内部 Dispatcher 承担共享实例及组件装配，也予以保留。
 
@@ -536,15 +558,15 @@ PHP 类型统一通过顶部 use 导入，代码正文使用短类名，规则�
 | 用户事件 | 原有 EventRegister 参数和列表顺序不变，显式 request 接管与附属监听仍可用；原始 request 接管不加载默认 Router |
 | 配置更新 | Worker reload 不重新加载父进程配置；完整服务重启后重新加载应用配置 |
 | PHAR 扫描 | 声明检查和文档生成在打包前完成，当前不在包内执行源码扫描 |
-| 命令初始化 | 普通命令默认初始化且先于延迟工厂；action 覆盖组策略；帮助和非法输入不初始化；管理与安装显式跳过；watch 只初始化一次 |
+| 命令初始化 | 普通命令默认初始化且先于延迟工厂；action 覆盖组策略；帮助和非法输入不初始化；安装跳过、管理仅读取定位配置；watch 只初始化一次 |
 | HTTP 工具 | 复用实际 Dispatcher 目录与命名空间；check 不产出文件；build-doc 使用原生 Document 工厂并保留路由映射；失败保留旧产物；不创建服务 |
 | 全局 Registry | 原有事件中登记自定义进程，组件共用父进程实例，只挂载一次；定义列表与运行记录查询区分正确 |
 | 原生监控 | 仅业务 Worker 接入 Reporter，采用 100ms 口径，用户同步阻塞可见；只清理自己的心跳 Timer；master、manager 不进入框架进程登记 |
-| 运行描述 | 自定义 TEMP_DIR 不影响定位；只有 master 发布和最终清理，Worker/Task/Crontab/Bridge 重启不删除；旧实例不删除新描述 |
-| 实例占用 | 同运行根和模式的并发启动只允许一个实例；占用锁与描述短锁分开，守护化及子进程退出不提前释放占用 |
+| 运行描述 | 描述与锁遵从实际 TEMP_DIR，外部目录和只读项目可用；只有 master 发布和最终清理，Worker/Task/Crontab/Bridge 重启不删除；旧实例不删除新描述 |
+| 实例占用 | 同 TEMP_DIR 和模式的并发启动只允许一个实例；占用锁与描述短锁分开，守护化及子进程退出不提前释放占用 |
 | 本地服务控制 | stop/reload 不初始化；Bridge 故障时仍读实际 pidFile；restart 默认 dev/守护模式，stop/restart 的 timeout 默认 15 秒，停止失败不启动，旧实例退出后才初始化 |
 | CLI 无交互 | 真实 TTY 中开关强制关闭本次交互；不传保持原行为；-- 后的同名文本保留；安装不覆盖旧文件，watch 组合失败 |
-| Bridge 扩展 | 启动前注册、同名报错、客户端无需注册；固定项目/模式但每次重读实例描述；业务 runId 不占协议字段，自定义 data 不触发信号 |
+| Bridge 扩展 | 启动前注册、同名报错、客户端无需注册；固定 TEMP_DIR/模式但每次重读实例描述；业务 runId 不占协议字段，自定义 data 不触发信号 |
 | HTTP 缓存与日志 | 三个钩子各 Worker 读取一次，包括 null；异常停用不跨请求；无 Hook 的协程文件锁等待不阻塞其他协程，写入失败返回 false |
 | 目标换代 | `runId` 或目标代次变化时拒绝旧请求，不把陈旧 PID 当作当前目标 |
 | 交互与批量 | 文本和 JSON 输出遵循 Command 组件约定，部分失败保留逐项结果 |
@@ -554,13 +576,15 @@ PHP 类型统一通过顶部 use 导入，代码正文使用短类名，规则�
 | 滚动重启 | Bridge 只核对目标与发送信号，不保存重启状态；CLI 按剩余预算等待退出与接单，中断不继续发起下一步 |
 | 通信与恢复 | 发送后超时显示结果未知，不自动重试变更；Bridge 故障时本地服务控制仍可用 |
 
+运行目录回归覆盖只读项目、外部 TEMP_DIR、模式配置根目录优先级、独立读取不污染全局配置、watch 单次读取与下次分发重新定位，以及 Bridge/Task/Crontab Socket 命名和目录一致性。
+
 测试重点放在组件和主框架的连接位置，复用组件自己的参数与规则测试。真实进程测试使用临时目录、回环地址与独立端口，并在结束时回收测试进程。
 
 ## 已确认实现与后续边界
 
 | 事项 | 已实现选择 | 后续边界 |
 | --- | --- | --- |
-| 命令初始化 | bootstrap 注册，解析与校验后默认初始化，延迟构造和执行；安装及运行管理显式跳过 | 重复初始化和同进程环境切换由调用者负责，restart 保留自身先停后初始化顺序 |
+| 命令初始化 | bootstrap 注册，解析与校验后默认初始化，延迟构造和执行；安装跳过，运行管理只读定位配置 | 重复初始化和同进程环境切换由调用者负责，restart 保留自身先停后初始化顺序 |
 | 路由与钩子 | Dispatcher 首次分发懒初始化；三个全局钩子在各 Worker 首次请求缓存 | 应用可自行在 WorkerStart 预初始化，运行中不动态替换钩子 |
 | 默认 500 正文 | 通用消息，调用栈写入日志 | 当前没有开发期详情开关；如需提供，另行明确方案 |
 | 文档生成 | http check/build-doc，读取已初始化的 Dispatcher 配置，可注入原生 Document 工厂 | 安装不再复制文档脚本；自定义路由通过文档 pathMap 显式登记 |
@@ -572,4 +596,4 @@ PHP 类型统一通过顶部 use 导入，代码正文使用短类名，规则�
 
 Bridge 通过启动前显式登记的动作表分发，内置动作与自定义动作共用注册入口，同名直接报错。终止 Bridge 自身时，先完整写出受理回复，再复核代次并发出信号，不用任意定时延迟猜测回复何时完成。master、manager 由 Swoole 管理，框架仅保留服务定位与 server stop/reload/restart。普通查询不等待组件就绪；Task 显式滚动重启仍按单 Worker 总预算等待退出与新实例接单。
 
-单元回归执行 `php vendor/bin/phpunit`。真实进程验收执行 `php tests/Integration/run.php`，测试临时项目内包含原生 Worker、自定义进程、两个 Task Worker 和 Crontab；CLI 在另一进程调用。脚本验证 HTTP 与声明文档、进程心跳、master/manager 不登记与进程操作范围、组件重启、Bridge 自身重启、实际 PID 路径、守护模式、原始 request 接管、mainServerCreate 事件覆盖及直接 ServerManager 启动，失败保留日志。最近一次完整回归在 PHP 8.4.27、Swoole 6.2.4、HTTP 4.0.2 上通过 323 个单元测试（1795 个断言）和 100 项真实进程验收，Composer 清单与平台检查均通过。其中新增回归覆盖默认初始化与元数据覆盖优先级、延迟工厂的业务依赖、HTTP 实际扫描及文档生成、路由映射、真实 TTY 的无交互入口、restart 默认值及共享退出预算。PHP 8.2 与完整 PHAR 服务部署仍需在相应环境补充验收，不以当前机器的测试替代这些部署检查。
+单元回归执行 `php vendor/bin/phpunit`。真实进程验收执行 `php tests/Integration/run.php`，测试临时项目内包含原生 Worker、自定义进程、两个 Task Worker 和 Crontab；CLI 在另一进程调用。脚本验证 HTTP 与声明文档、进程心跳、master/manager 不登记与进程操作范围、组件重启、Bridge 自身重启、实际 PID 路径、守护模式、原始 request 接管、mainServerCreate 事件覆盖及直接 ServerManager 启动，失败保留日志。最近一次完整回归在 PHP 8.4.27、Swoole 6.2.4、HTTP 4.0.2 上通过 327 个单元测试（1940 个断言）和 182 项真实进程验收，此前 Composer 清单与平台检查已通过。其中新增回归覆盖默认初始化与元数据覆盖优先级、延迟工厂的业务依赖、HTTP 实际扫描及文档生成、路由映射、真实 TTY 的无交互入口、restart 默认值及共享退出预算，以及只读项目使用外部 TEMP_DIR 完成启动、查询、组件管理、完整 restart 和 stop。PHP 8.2 与完整 PHAR 服务部署仍需在相应环境补充验收，不以当前机器的测试替代这些部署检查。

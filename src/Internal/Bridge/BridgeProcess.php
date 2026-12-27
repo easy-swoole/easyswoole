@@ -26,7 +26,7 @@ class BridgeProcess extends AbstractUnixProcess
     public function __construct(private readonly RuntimeInstance $instance, private readonly BaseService $service, private readonly Bridge $bridge)
     {
         $name = Config::getInstance()->getConf('SERVER_NAME') . '.' . $instance->mode;
-        $path = EASYSWOOLE_TEMP_DIR . '/bridge-' . substr(hash('sha256', $instance->root . ':' . $instance->mode), 0, 16) . '.sock';
+        $path = rtrim($instance->tempDir, '/') . '/' . $name . '.Bridge.sock';
         if (strlen($path) > self::MAX_UNIX_SOCKET_PATH_BYTES) {
             throw new InvalidArgumentException('Bridge unix socket path must not exceed 100 bytes');
         }

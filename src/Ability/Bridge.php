@@ -6,6 +6,7 @@ namespace EasySwoole\EasySwoole\Ability;
 
 use EasySwoole\Component\Singleton;
 use EasySwoole\EasySwoole\Core;
+use EasySwoole\EasySwoole\Config;
 use EasySwoole\EasySwoole\Runtime\BridgeClient;
 use EasySwoole\EasySwoole\Runtime\BridgeReply;
 use InvalidArgumentException;
@@ -39,9 +40,14 @@ class Bridge
         return ($this->actions[$action])($arguments);
     }
 
-    /** 应用内默认使用 Core 当前模式；管理命令显式传入模式，不初始化 Core。 */
+    /** 无参数时使用初始化后的实际目录；显式模式仅读取该模式配置，不初始化应用。 */
     public function client(?string $mode = null): BridgeClient
     {
-        return new BridgeClient(RUNNING_ROOT, $mode ?? Core::getInstance()->runMode());
+        if ($mode === null) {
+            return new BridgeClient(EASYSWOOLE_TEMP_DIR, Core::getInstance()->runMode());
+        }
+        $config = new Config();
+        $config->loadMode($mode);
+        return new BridgeClient($config->tempDir(), $mode);
     }
 }

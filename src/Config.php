@@ -13,6 +13,8 @@ use EasySwoole\Component\Singleton;
 use EasySwoole\Config\AbstractConfig;
 use EasySwoole\Config\SplArrayConfig;
 use FilesystemIterator;
+use InvalidArgumentException;
+use RuntimeException;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 
@@ -137,6 +139,29 @@ class Config
             }
         }
         return false;
+    }
+
+    /** 只读取模式配置；不加载事件、不准备目录，也不改变 Core 的运行模式。 */
+    public function loadMode(string $mode): bool
+    {
+        if ($mode === '' || basename($mode) !== $mode || str_contains($mode, "\0")) {
+            throw new InvalidArgumentException('invalid run mode');
+        }
+        $file = RUNNING_ROOT . "/{$mode}.php";
+        if (!file_exists($file)) {
+            $file = EASYSWOOLE_ROOT . "/{$mode}.php";
+            if (!file_exists($file)) {
+                throw new RuntimeException("can not load config file {$mode}.php");
+            }
+        }
+        return $this->loadFile($file);
+    }
+
+    /** 启动与管理入口共用目录约定，读取本身不创建目录。 */
+    public function tempDir(): string
+    {
+        $directory = $this->getConf('TEMP_DIR') ?: RUNNING_ROOT . '/Temp';
+        return rtrim($directory, '/') ?: '/';
     }
 
     public function clear():bool

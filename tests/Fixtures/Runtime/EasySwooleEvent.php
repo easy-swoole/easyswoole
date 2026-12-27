@@ -35,7 +35,7 @@ final class RuntimeTestJob implements JobInterface
     public function crontabRule(): string { return '* * * * *'; }
     public function run(): mixed
     {
-        file_put_contents(RUNNING_ROOT . '/jobs', "run\n", FILE_APPEND);
+        file_put_contents(EASYSWOOLE_TEMP_DIR . '/jobs', "run\n", FILE_APPEND);
         return 'done';
     }
     public function onException(Throwable $error): void { throw $error; }
@@ -51,7 +51,7 @@ final class EasySwooleEvent implements Event
 {
     public static function initialize()
     {
-        file_put_contents(RUNNING_ROOT . '/events', "initialize\n", FILE_APPEND);
+        file_put_contents(EASYSWOOLE_TEMP_DIR . '/events', "initialize\n", FILE_APPEND);
         $bridge = Bridge::getInstance();
         $bridge->register('fixture.echo', static fn (array $arguments): BridgeReply => BridgeReply::success([
             'arguments' => $arguments, 'pid' => getmypid(), 'mode' => Core::getInstance()->runMode(),
@@ -76,7 +76,7 @@ final class EasySwooleEvent implements Event
         });
         $di->set(SysConst::HTTP_GLOBAL_ON_REQUEST, static function ($request, $response): bool {
             $path = $request->getUri()->getPath();
-            file_put_contents(RUNNING_ROOT . '/http-hooks', "before:{$path}\n", FILE_APPEND);
+            file_put_contents(EASYSWOOLE_TEMP_DIR . '/http-hooks', "before:{$path}\n", FILE_APPEND);
             if ($path === '/intercept') {
                 $response->write('intercepted');
                 $response->end();
@@ -86,11 +86,11 @@ final class EasySwooleEvent implements Event
         });
         $di->set(SysConst::HTTP_GLOBAL_AFTER_REQUEST, static function ($request, $response): void {
             $path = $request->getUri()->getPath();
-            file_put_contents(RUNNING_ROOT . '/http-hooks', "after:{$path}\n", FILE_APPEND);
+            file_put_contents(EASYSWOOLE_TEMP_DIR . '/http-hooks', "after:{$path}\n", FILE_APPEND);
             if (in_array($path, ['/afterFailure', '/doubleFailure'], true)) { throw new RuntimeException('after request failed'); }
         });
         $di->set(SysConst::HTTP_EXCEPTION_HANDLER, static function ($error, $request, $response): void {
-            file_put_contents(RUNNING_ROOT . '/http-hooks', 'exception:' . $request->getUri()->getPath() . "\n", FILE_APPEND);
+            file_put_contents(EASYSWOOLE_TEMP_DIR . '/http-hooks', 'exception:' . $request->getUri()->getPath() . "\n", FILE_APPEND);
             if ($request->getUri()->getPath() === '/handledFailure') {
                 $response->withStatus(409)->write('handled');
                 return;
@@ -102,15 +102,15 @@ final class EasySwooleEvent implements Event
 
     public static function mainServerCreate(EventRegister $register)
     {
-        file_put_contents(RUNNING_ROOT . '/events', "mainServerCreate\n", FILE_APPEND);
+        file_put_contents(EASYSWOOLE_TEMP_DIR . '/events', "mainServerCreate\n", FILE_APPEND);
         Bridge::getInstance()->register('fixture.main', static fn (array $arguments): BridgeReply => BridgeReply::success('mainServerCreate'));
         if (Config::getInstance()->getConf('TEST_REPLACE_EVENTS')) {
             $register->set(EventRegister::onManagerStart, static function (): void {
-                file_put_contents(RUNNING_ROOT . '/replaced-manager-start', 'yes');
+                file_put_contents(EASYSWOOLE_TEMP_DIR . '/replaced-manager-start', 'yes');
             });
         }
         $register->add(EventRegister::onWorkerStart, static function ($server, int $workerId): void {
-            file_put_contents(RUNNING_ROOT . '/events', "workerStart:{$workerId}\n", FILE_APPEND);
+            file_put_contents(EASYSWOOLE_TEMP_DIR . '/events', "workerStart:{$workerId}\n", FILE_APPEND);
         });
     }
 }

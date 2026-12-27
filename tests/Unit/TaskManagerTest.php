@@ -40,7 +40,7 @@ final class TaskManagerTest extends FrameworkTestCase
         self::assertSame(16, $config->getMaxRunningNum());
         self::assertSame(1.5, $config->getPushTimeOut());
         self::assertSame(4096, $config->getMaxPackageSize());
-        self::assertSame('/tmp', $config->getTempDir());
+        self::assertSame(EASYSWOOLE_TEMP_DIR, $config->getTempDir());
         self::assertSame("CustomApp.{$mode}", $config->getServerName());
         self::assertSame([], $manager->status());
     }
@@ -64,7 +64,7 @@ final class TaskManagerTest extends FrameworkTestCase
         self::assertSame($config, $manager->getConfig());
         self::assertSame(2, $config->getWorkerNum());
         self::assertSame(8192, $config->getMaxPackageSize());
-        self::assertSame('/tmp', $config->getTempDir());
+        self::assertSame(EASYSWOOLE_TEMP_DIR, $config->getTempDir());
     }
 
     public function testTaskExceptionIsForwardedToTrigger(): void

@@ -7,6 +7,9 @@ namespace EasySwoole\EasySwoole\Test\Unit;
 use EasySwoole\EasySwoole\Ability\Bridge;
 use EasySwoole\EasySwoole\Ability\CommandRunner;
 use EasySwoole\EasySwoole\Core;
+use EasySwoole\EasySwoole\Config;
+use EasySwoole\Command\Console\Console;
+use EasySwoole\Command\Console\Terminal;
 use EasySwoole\EasySwoole\Internal\Bridge\BaseService;
 use EasySwoole\EasySwoole\Internal\Bridge\BridgeProcess;
 use EasySwoole\EasySwoole\Internal\Bridge\Protocol;
@@ -32,7 +35,7 @@ final class BridgeClientTest extends FrameworkTestCase
     /** 使用实际 Unix Socket，服务端错误传回测试协程，结束后回收监听与文件。 */
     private function withServer(RuntimeInstance $instance, callable $handler, callable $operation, int $requests = 1): mixed
     {
-        return (new BridgeClient($instance->root, $instance->mode))->run(function () use ($instance, $handler, $operation, $requests): mixed {
+        return (new BridgeClient($instance->tempDir, $instance->mode))->run(function () use ($instance, $handler, $operation, $requests): mixed {
             $path = '/tmp/es-bridge-' . bin2hex(random_bytes(8)) . '.sock';
             $listener = new Socket(AF_UNIX, SOCK_STREAM);
             self::assertTrue($listener->bind($path));
@@ -85,13 +88,17 @@ final class BridgeClientTest extends FrameworkTestCase
 
     public function testFactoryUsesCurrentCoreModeAndExplicitModeWithoutMutatingExistingClients(): void
     {
+        $this->fixture('runtime/dev.php', '<?php return ["TEMP_DIR" => ' . var_export($this->directory . '/external', true) . '];');
+        $this->fixture('runtime/produce.php', '<?php return [];');
         $core = Core::getInstance();
         $core->runMode('produce');
+        Config::getInstance()->setConf('TEMP_DIR', '/not-the-running-directory');
         $bridge = Bridge::getInstance();
         $current = $bridge->client();
         $explicit = $bridge->client('dev');
         $core->runMode('test');
-        self::assertSame(RUNNING_ROOT, $current->root);
+        self::assertSame(EASYSWOOLE_TEMP_DIR, $current->tempDir);
+        self::assertSame($this->directory . '/external', $explicit->tempDir);
         self::assertSame('produce', $current->mode);
         self::assertSame('dev', $explicit->mode);
         self::assertSame('test', $bridge->client()->mode);
@@ -100,7 +107,7 @@ final class BridgeClientTest extends FrameworkTestCase
 
     public function testBusinessRunIdIsPreservedAndExpectedRunIdIsCheckedSeparately(): void
     {
-        $instance = new RuntimeInstance(RUNNING_ROOT, 'dev');
+        $instance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'dev');
         $bridge = new Bridge();
         $calls = 0;
         $bridge->register('app.echo', static function (array $arguments) use (&$calls): BridgeReply {
@@ -109,7 +116,7 @@ final class BridgeClientTest extends FrameworkTestCase
         });
         $service = $this->createMock(BaseService::class);
         $service->expects(self::never())->method('afterReply');
-        $client = new BridgeClient(RUNNING_ROOT, 'dev');
+        $client = new BridgeClient(EASYSWOOLE_TEMP_DIR, 'dev');
         $this->withServer($instance, $this->acceptor($instance, $bridge, $service), function () use ($client, $instance, &$calls): void {
             $arguments = ['runId' => 'business-run', 'version' => 'business-version', 'timeout' => 99];
             $reply = $client->call('app.echo', $arguments);
@@ -126,13 +133,13 @@ final class BridgeClientTest extends FrameworkTestCase
 
     public function testCustomControlLookingDataDoesNotTriggerBuiltInTermination(): void
     {
-        $instance = new RuntimeInstance(RUNNING_ROOT, 'dev');
+        $instance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'dev');
         $bridge = new Bridge();
         $data = [['deferred' => true, 'processId' => 'easyswoole.bridge', 'pid' => getmypid(), 'generation' => 1, 'signal' => SIGKILL]];
         $bridge->register('app.status', static fn (array $arguments): BridgeReply => BridgeReply::success($data));
         $service = $this->createMock(BaseService::class);
         $service->expects(self::never())->method('afterReply');
-        $client = new BridgeClient(RUNNING_ROOT, 'dev');
+        $client = new BridgeClient(EASYSWOOLE_TEMP_DIR, 'dev');
         $this->withServer($instance, $this->acceptor($instance, $bridge, $service), static function () use ($client, $data): void {
             self::assertSame($data, $client->call('app.status')->data);
         });
@@ -140,7 +147,7 @@ final class BridgeClientTest extends FrameworkTestCase
 
     public function testOnlyAcceptedBuiltInTerminationRunsAfterReply(): void
     {
-        $instance = new RuntimeInstance(RUNNING_ROOT, 'dev');
+        $instance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'dev');
         $bridge = new Bridge();
         $reply = BridgeReply::success([['deferred' => true]], 'termination accepted');
         $bridge->register('processTerminate', static fn (array $arguments): BridgeReply => $reply);
@@ -149,7 +156,7 @@ final class BridgeClientTest extends FrameworkTestCase
             public function __construct() {}
             public function afterReply(BridgeReply $reply): void { $this->replies[] = $reply; }
         };
-        $client = new BridgeClient(RUNNING_ROOT, 'dev');
+        $client = new BridgeClient(EASYSWOOLE_TEMP_DIR, 'dev');
         $this->withServer($instance, $this->acceptor($instance, $bridge, $service), static function () use ($client): void {
             self::assertFalse($client->call('processTerminate', expectedRunId: 'expired-run')->isSuccess());
             self::assertSame('termination accepted', $client->call('processTerminate')->message);
@@ -159,7 +166,7 @@ final class BridgeClientTest extends FrameworkTestCase
 
     public function testTerminationDoesNotRunWhenReplyCannotBeSentWithinBudget(): void
     {
-        $instance = new RuntimeInstance(RUNNING_ROOT, 'dev');
+        $instance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'dev');
         $bridge = new Bridge();
         $bridge->register('processTerminate', static function (array $arguments): BridgeReply {
             usleep(20000);
@@ -169,7 +176,7 @@ final class BridgeClientTest extends FrameworkTestCase
         $service->expects(self::never())->method('afterReply');
         $accept = $this->acceptor($instance, $bridge, $service);
         $sendError = null;
-        $client = new BridgeClient(RUNNING_ROOT, 'dev');
+        $client = new BridgeClient(EASYSWOOLE_TEMP_DIR, 'dev');
         $this->withServer($instance, static function (Socket $connection) use ($accept, &$sendError): void {
             try {
                 $accept($connection);
@@ -190,12 +197,12 @@ final class BridgeClientTest extends FrameworkTestCase
 
     public function testUnknownActionsAndHandlerExceptionsUseFailureReplies(): void
     {
-        $instance = new RuntimeInstance(RUNNING_ROOT, 'dev');
+        $instance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'dev');
         $bridge = new Bridge();
         $bridge->register('app.fail', static fn (array $arguments): BridgeReply => throw new RuntimeException('custom action failed'));
         $service = $this->createMock(BaseService::class);
         $service->expects(self::never())->method('afterReply');
-        $client = new BridgeClient(RUNNING_ROOT, 'dev');
+        $client = new BridgeClient(EASYSWOOLE_TEMP_DIR, 'dev');
         $this->withServer($instance, $this->acceptor($instance, $bridge, $service), static function () use ($client): void {
             $unknown = $client->call('__construct');
             self::assertFalse($unknown->isSuccess());
@@ -237,8 +244,17 @@ final class BridgeClientTest extends FrameworkTestCase
     public function testRepeatedCommandDispatchSelectsEachRequestedMode(string $group, string $action, string $bridgeAction, array $data): void
     {
         $runner = CommandRunner::getInstance();
+        $command = $runner->registry()->create($group);
+        $runner->registry()->replace($command->definition(), static fn () => $command);
+        foreach (['dev', 'produce'] as $mode) {
+            $directory = $this->directory . '/external-' . $mode;
+            $this->fixture('runtime/' . $mode . '.php', '<?php '
+                . 'file_put_contents(' . var_export($this->directory . '/reads', true) . ', "read\\n", FILE_APPEND); '
+                . 'return ["TEMP_DIR" => ' . var_export($directory, true) . '];');
+        }
+        $before = Config::getInstance()->toArray();
         foreach (['dev', 'produce', 'dev'] as $mode) {
-            $instance = new RuntimeInstance(RUNNING_ROOT, $mode);
+            $instance = new RuntimeInstance($this->directory . '/external-' . $mode, $mode);
             $this->withServer($instance, static function (Socket $connection) use ($bridgeAction, $instance, $data): void {
                 $request = Protocol::receive($connection, Deadline::after(1));
                 self::assertSame($bridgeAction, $request['action']);
@@ -249,14 +265,16 @@ final class BridgeClientTest extends FrameworkTestCase
                 self::assertSame(0, $result->exitCode, $result->message ?? '');
             });
         }
+        self::assertSame($before, Config::getInstance()->toArray());
+        self::assertSame(3, substr_count(file_get_contents($this->directory . '/reads'), 'read'));
         self::assertFalse(class_exists(Core::class, false), '查询命令不应初始化 Core');
     }
 
     public function testDisconnectAfterSendingDoesNotRetryAndReportsUnknownResult(): void
     {
-        $instance = new RuntimeInstance(RUNNING_ROOT, 'dev');
+        $instance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'dev');
         $received = 0;
-        $client = new BridgeClient(RUNNING_ROOT, 'dev');
+        $client = new BridgeClient(EASYSWOOLE_TEMP_DIR, 'dev');
         $this->withServer($instance, static function (Socket $connection) use (&$received): void {
             Protocol::receive($connection, Deadline::after(1));
             $received++;
@@ -279,5 +297,45 @@ final class BridgeClientTest extends FrameworkTestCase
         self::assertTrue($client->run(fn () => $client->run(fn () => Coroutine::getCid()) === Coroutine::getCid()));
         $this->expectExceptionMessage('callback failed');
         $client->run(static fn () => throw new RuntimeException('callback failed'));
+    }
+
+    public function testWatchReadsConfigurationOnceAndNextDispatchReadsItAgain(): void
+    {
+        $directory = EASYSWOOLE_TEMP_DIR;
+        $reads = $this->directory . '/config-reads';
+        $this->fixture('runtime/dev.php', '<?php file_put_contents(' . var_export($reads, true)
+            . ', "read\\n", FILE_APPEND); return ["TEMP_DIR" => ' . var_export($directory, true) . '];');
+        $instance = new RuntimeInstance($directory, 'dev');
+        $runner = new CommandRunner();
+        $command = $runner->registry()->create('server');
+        $runner->registry()->replace($command->definition(), static fn () => $command);
+        $frames = 0;
+        $handler = static function (Socket $connection) use ($instance, &$frames): void {
+            Protocol::receive($connection, Deadline::after(1));
+            Protocol::send($connection, [
+                'code' => ++$frames === 1 ? 'ok' : 'error', 'message' => 'watch complete',
+                'data' => ['env' => [], 'runtime' => []], 'runId' => $instance->runId,
+            ], Deadline::after(1));
+        };
+        $terminal = new class extends Terminal {
+            private float $time = 0;
+            public function open(): void {}
+            public function close(): void {}
+            public function dimensions(): array { return [24, 80]; }
+            public function frame(string $text): void {}
+            public function now(): float { return $this->time; }
+            public function wait(float $seconds): bool { $this->time += max(.01, $seconds); return false; }
+        };
+        $this->withServer($instance, $handler, static function () use ($runner, $terminal): void {
+            $result = $runner->dispatch(['server', 'status', '--watch=.01'], new Console(terminal: $terminal));
+            self::assertSame(1, $result->exitCode);
+            self::assertSame('watch complete', $result->message);
+        }, requests: 2);
+        self::assertSame(1, substr_count(file_get_contents($reads), 'read'));
+        $this->withServer($instance, $handler, static function () use ($runner): void {
+            self::assertSame(1, $runner->dispatch(['server', 'status'])->exitCode);
+        });
+        self::assertSame(2, substr_count(file_get_contents($reads), 'read'));
+        self::assertFalse(class_exists(Core::class, false));
     }
 }

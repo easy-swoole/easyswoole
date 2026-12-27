@@ -25,6 +25,8 @@ use UnexpectedValueException;
 /** 服务组命令集中声明操作，帮助和参数校验交给 Command 组件。 */
 class ServerCommand implements CommandInterface
 {
+    private ?Input $runtimeInput = null;
+
     public function __construct(
         private ?BridgeClient $runtime = null,
         private ?ServerControlService $server = null,
@@ -117,7 +119,10 @@ class ServerCommand implements CommandInterface
     private function stop(Input $input): CommandResult
     {
         $this->server ??= new ServerControlService();
-        $description = (new RuntimeInstance(RUNNING_ROOT, $input->option('mode') ?? 'dev'))->read();
+        $mode = $input->option('mode') ?? 'dev';
+        $config = new Config();
+        $config->loadMode($mode);
+        $description = (new RuntimeInstance($config->tempDir(), $mode))->read();
         $pidFile = $description['pidFile'];
         $pid = $this->server->stop($pidFile, $input->option('force'), $input->option('timeout'));
         return CommandResult::success("server stop for pid {$pid} at " . date('Y-m-d H:i:s'));
@@ -125,7 +130,10 @@ class ServerCommand implements CommandInterface
 
     private function restart(Input $input, Console $console): CommandResult
     {
-        $instance = new RuntimeInstance(RUNNING_ROOT, $input->option('mode'));
+        $mode = $input->option('mode');
+        $config = new Config();
+        $config->loadMode($mode);
+        $instance = new RuntimeInstance($config->tempDir(), $mode);
         $description = $instance->read();
         $this->server ??= new ServerControlService();
         // 先停止，再等待全部继承实例锁的进程退出，共用一次时间预算。
@@ -145,7 +153,10 @@ class ServerCommand implements CommandInterface
     private function reload(Input $input): CommandResult
     {
         $this->server ??= new ServerControlService();
-        $description = (new RuntimeInstance(RUNNING_ROOT, $input->option('mode') ?? 'dev'))->read();
+        $mode = $input->option('mode') ?? 'dev';
+        $config = new Config();
+        $config->loadMode($mode);
+        $description = (new RuntimeInstance($config->tempDir(), $mode))->read();
         $pidFile = $description['pidFile'];
         $pid = $this->server->reload($pidFile);
         return CommandResult::success("reload signal sent to master PID {$pid} for native Swoole Workers only at " . date('Y-m-d H:i:s'));
@@ -153,7 +164,12 @@ class ServerCommand implements CommandInterface
 
     private function status(Input $input): CommandResult
     {
-        $runtime = $this->runtime ?? Bridge::getInstance()->client($input->option('mode') ?? 'dev');
+        // 同一次 watch 复用定位结果；下一次分发（包括相同模式）重新读取配置。
+        if ($this->runtime === null || ($this->runtimeInput !== null && $this->runtimeInput !== $input)) {
+            $this->runtime = Bridge::getInstance()->client($input->option('mode') ?? 'dev');
+            $this->runtimeInput = $input;
+        }
+        $runtime = $this->runtime;
         $reply = $runtime->call('serverStatus');
         if (!$reply->isSuccess()) {
             return CommandResult::failure($reply->message ?? 'cannot query server status');

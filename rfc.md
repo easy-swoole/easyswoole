@@ -84,19 +84,23 @@ JSON 等主框架直接依赖的扩展在主清单声明。DOM、libxml、Simple
 
 `--no-interaction` 属于实际 CLI 调用策略，由统一 bin 入口识别后传入禁用交互的 Console，不下沉为 Command 组件全局选项。只识别 `--` 分隔符之前的独立开关；字面参数、业务选项值和其余输入校验保持原有行为。选择、确认、安装和实时刷新沿用已有 Console 与命令分支，不新增自动确认或刷新降级机制。
 
-运行描述固定放在 `RUNNING_ROOT/.easyswoole/{mode}.json`，记录 `runId`、实际 Socket 路径、master PID、实际 `pidFile` 和协议版本。同一运行目录、同一模式只允许一个活实例，服务创建时取得实例占用锁，避免重复实例覆盖描述和 Socket。
+运行描述与锁文件统一放在 `TEMP_DIR/.easyswoole/`，描述为 `{mode}.json`，占用锁为 `{mode}.instance.lock`，发布清理短锁为 `{mode}.lock`。TEMP_DIR 允许位于代码目录之外；未配置时默认 RUNNING_ROOT/Temp。同一 TEMP_DIR、同一模式只允许一个活实例，服务创建时取得实例占用锁，避免重复实例覆盖描述和 Socket。描述记录 runId、实际 Socket 路径、master PID、实际 pidFile 和协议版本；独立配置 pid_file 时保留实际路径。
+
+管理命令在参数校验后只读取指定模式的 PHP 配置，以确定 TEMP_DIR，不执行 Core::initialize()。模式文件仍以 RUNNING_ROOT 优先、EASYSWOOLE_ROOT 回退，查找和默认目录规则由现有 Config 复用；读取使用独立配置实例，不修改全局 Config，不加载事件、不准备日志目录或 Registry，也不在 CLI 创建 Task、Crontab。帮助与安装不读取模式配置，runtime=false 继续表示跳过完整初始化，不增加新的初始化策略层。
+
+Bridge、Task 和 Crontab 的 Socket 同属 TEMP_DIR；Bridge 文件名统一为 `{SERVER_NAME}.{mode}.Bridge.sock`，与组件已有的服务名及模式命名规则一致。各项目使用独立 TEMP_DIR，实例运行期间保持该目录稳定；移动目录前先停止旧实例，不增加旧目录索引、搜索或跨目录重启。项目目录可只读，日志另按 LOG.dir 配置到可写位置，默认日志目录 RUNNING_ROOT/Log 不变。
 
 运行描述由 master 在既有启动和退出阶段发布、清理，普通 Worker、Task、Crontab 或 Bridge 进程重启不删除它。描述原子更新，发布与清理另用短时文件锁互斥；清理时同时核对当前 master PID 和运行标识。描述用于定位，连接和响应用于确认服务状态。
 
 CLI 使用统一 BridgeClient 查询或执行短请求。选择、确认、颜色、表格和 watch 刷新留在 CLI，Bridge 返回普通数据和逐项操作结果。启动期间允许暂时连接失败、拿不到状态或状态不完整，直接反馈当前结果，由使用者稍后查询；不增加统一就绪屏障、自动等待或恢复流程。发送后超时保留结果未知语义，不自动重试变更。Task 与 Crontab 重载按 ProcessRegistry 中的进程分组选择目标，统一发送 SIGTERM 或 SIGKILL，返回逐目标的信号发送结果。Bridge 不维护组件重启预留，不依据接单状态拒绝进程操作。Task 滚动重启继续由 CLI 编排，运行侧仅核对目标身份；等待目标退出和接单仍是现有 CLI 显式滚动操作的完成条件。
 
-Bridge 提供公开的 Ability\Bridge 单例，允许在原有 initialize 或 mainServerCreate 中按名称登记 callable；内置服务在原 extraHandler 阶段使用同一入口登记，名称冲突直接报错，不调整主流程和事件顺序。回调随 fork 进入 Bridge 进程，启动后不自动传播注册变更。客户端不要求本地注册目标动作，不加载业务服务；应用内默认读取 Core 当前模式，管理命令显式传入模式，独立程序直接指定项目根和模式。客户端固定目标、每次请求重新读取运行描述，不缓存 socket 或 runId，也不新增一份默认模式状态。
+Bridge 提供公开的 Ability\Bridge 单例，允许在原有 initialize 或 mainServerCreate 中按名称登记 callable；内置服务在原 extraHandler 阶段使用同一入口登记，名称冲突直接报错，不调整主流程和事件顺序。回调随 fork 进入 Bridge 进程，启动后不自动传播注册变更。客户端不要求本地注册目标动作，不加载业务服务。Ability\Bridge::client() 无参数时使用已初始化应用的 EASYSWOOLE_TEMP_DIR 与 Core 当前模式；显式传入模式时，使用独立 Config 读取该模式配置。BridgeClient 直接接收 TEMP_DIR 和模式，不读取项目配置。CLI 在一次分发中复用定位结果，watch 不重复读取配置；后续 dispatch 即使模式相同也重新定位。每次请求重新读取运行描述，不缓存 socket 或 runId，也不新增一份默认模式状态。
 
 协议实例标识 expectedRunId 与业务 arguments 分开，业务参数中的 runId 不影响实例核对。只有内置 processTerminate 动作在完整发送回复后执行延迟终止收尾，自定义动作的 data 不参与信号判断。回调异常转为失败回复，通信失败沿用现有异常和发送后结果未知语义，不增加重试、动态注册协议或就绪等待。
 
-服务启动以及 Bridge 故障后的本地控制保留独立入口。stop/reload 从运行描述读取实际 `pidFile`，复用现有本地控制实现，支持自定义 PID 路径；无需为读取它执行应用初始化。一次远程变更超时后不自动切换到本地信号重复执行。具体边界见设计文档。
+服务启动以及 Bridge 故障后的本地控制保留独立入口。stop/reload 仅读取模式配置确定 TEMP_DIR，再从运行描述读取实际 `pidFile`，复用现有本地控制实现，支持自定义 PID 路径；无需为读取它执行应用初始化。一次远程变更超时后不自动切换到本地信号重复执行。具体边界见设计文档。
 
-`server restart` 由 server 组直接编排，先停止旧服务并等待实例锁释放，再执行原有初始化与启动链。退出阶段共用 --timeout 指定的预算，默认 15 秒，失败时不继续启动；默认 dev 模式、守护运行，其他运行模式必须显式传入 --mode，--d=false 可选择前台，--force 复用既有强制停止语义。server stop 同样支持 --timeout，两个操作均要求正的有限秒数并支持小数；未指定仍为 15 秒。停止或退出等待失败后不继续启动，也不在运行描述或 PID 文件缺失时自动降级为 start。帮助与输入校验不初始化应用，主流程和对外事件保持原有顺序。
+`server restart` 由 server 组直接编排，仅读取模式配置定位旧实例，先停止旧服务并等待实例锁释放，再执行原有初始化与启动链。退出阶段共用 --timeout 指定的预算，默认 15 秒，失败时不继续启动；默认 dev 模式、守护运行，其他运行模式必须显式传入 --mode，--d=false 可选择前台，--force 复用既有强制停止语义。server stop 同样支持 --timeout，两个操作均要求正的有限秒数并支持小数；未指定仍为 15 秒。停止或退出等待失败后不继续启动，也不在运行描述或 PID 文件缺失时自动降级为 start。帮助与输入校验不初始化应用，主流程和对外事件保持原有顺序。
 
 启动未显式配置 MAIN_SERVER.SETTING.user 时，通过 posix_geteuid()/posix_getpwuid() 写入启动进程的有效系统用户，用于后续控制台展示；显式用户配置保留。中文状态列按终端显示宽度对齐，Bridge 继续返回未经终端格式化的业务数据。
 
@@ -179,15 +183,15 @@ Crontab 通过组件公开接口暂停、恢复、修改规则和立即执行，
 | 新项目安装 | 薄入口与 HTTP 示例可运行，参数校验和文档生成可用，已有项目文件默认保留 |
 | 命令入口 | 项目入口与 Composer bin 行为一致，改变工作目录不改变显式根目录 |
 | Core 与事件 | 程序化启动链、initialize/mainServerCreate 及事件名称、参数形式和顺序保持一致，EventRegister 引用 Runtime 中的类型 |
-| 命令初始化 | 普通命令默认初始化，先于延迟工厂；action 覆盖组策略；管理和安装显式跳过，帮助和错误输入不初始化，watch 只初始化一次 |
+| 命令初始化 | 普通命令默认初始化，先于延迟工厂；action 覆盖组策略；安装跳过、管理仅读取定位配置，帮助和错误输入不初始化，watch 只初始化一次 |
 | HTTP 工具 | check/build-doc 使用初始化后的 Dispatcher 配置及原生 Document 工厂，不创建服务；扫描或生成失败保留已有产物 |
 | CLI 交互策略 | --no-interaction 在主框架入口生效，保留 -- 字面参数边界，安装保留旧文件，watch 组合沿用失败流程 |
 | 全局进程入口 | 用户在原有事件登记进程，Task/Crontab/Bridge 共用注册器并只挂载一次 |
 | Task 与 Crontab | 业务调用、Job 注册可继续使用，Worker 换代统计和调度状态保留符合组件实际能力 |
 | 内部管理可用性 | Task、Crontab、Bridge 启动或重启期间允许暂不可用和状态不完整，框架直接反馈当前结果 |
-| 运行描述 | 由 master 发布清理，子进程重启不删除；同一实例身份拒绝重复启动，旧实例不删除新描述 |
+| 运行描述 | 描述与锁位于 TEMP_DIR，Bridge Socket 使用 SERVER_NAME.mode.Bridge.sock；由 master 发布清理，子进程重启不删除；同一实例身份拒绝重复启动，旧实例不删除新描述 |
 | 本地控制 | Bridge 不可用时读取实际 pidFile；stop/restart 支持 timeout 默认 15 秒，restart 等待旧实例退出后才初始化新服务，默认 dev/守护模式 |
-| Bridge 扩展 | 启动前登记动作，客户端无需本地注册；模式目标固定、描述逐次读取；业务 runId 与 expectedRunId 分离，自定义回复不触发信号收尾 |
+| Bridge 扩展 | 启动前登记动作，客户端无需本地注册；TEMP_DIR 与模式目标固定、描述逐次读取；业务 runId 与 expectedRunId 分离，自定义回复不触发信号收尾 |
 | Router 与控制器路径解析 | 明确验证成功路由、未命中、404、405 与路由参数，原始 request 接管不初始化默认 Dispatcher |
 | 配置更新 | 父进程配置经完整重启生效，不把 Worker reload 当作重新加载应用配置 |
 | 请求数据 | JSON、表单、查询参数和上传按声明交付 |
@@ -195,7 +199,7 @@ Crontab 通过组件公开接口暂停、恢复、修改规则和立即执行，
 | 异常 | 业务处理、全局处理、处理器抛出和结束钩子抛出各有回归用例 |
 | 输出 | 普通正文、提前结束、分块和文件输出正确提交 |
 | 并发 | 同一 worker 中的请求、DTO、路由参数和上下文互不串用 |
-| 部署 | 应用目录与运行目录分离时可加载运行资源；PHAR 在打包前检查和生成文档，当前不在包内执行源码扫描 |
+| 部署 | 支持只读项目及外部 TEMP_DIR，日志配置到可写目录；应用目录与运行目录分离时可加载运行资源；PHAR 在打包前检查和生成文档，当前不在包内执行源码扫描 |
 | 运维 | server、process、task、crontab 通过真实进程联调，验证统一信号操作、目标换代、部分结果、中断和超时语义 |
 
 验收同时包含组件接入测试和独立进程发起的真实 HTTP 请求。每项回归明确结果与执行次数，特别核对结束钩子和响应提交次数。
@@ -212,4 +216,4 @@ Crontab 通过组件公开接口暂停、恢复、修改规则和立即执行，
 
 ## 当前实现与验证记录
 
-上述默认初始化、HTTP 指令组、脚本模板移除、restart/timeout、调用层无交互开关、Bridge 扩展、HTTP 钩子缓存及日志改进均已在本地 4.x 实现，具体代码职责见 design.md。Core 的公开启动链、全局事件参数与服务事件顺序保持不变。最近一次完整回归为 323 个单元测试、1795 个断言及 100 项真实进程验收；环境与验证范围见设计文档。
+上述默认初始化、HTTP 指令组、脚本模板移除、restart/timeout、调用层无交互开关、Bridge 扩展、HTTP 钩子缓存、日志改进、TEMP_DIR 统一定位和 Bridge Socket 命名均已在本地 4.x 实现，具体代码职责见 design.md。Core 的公开启动链、全局事件参数与服务事件顺序保持不变。最近一次完整回归为 327 个单元测试、1940 个断言及 182 项真实进程验收；环境与验证范围见设计文档。

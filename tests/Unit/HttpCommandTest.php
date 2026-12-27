@@ -101,7 +101,7 @@ final class HttpCommandTest extends FilesystemTestCase
         self::assertSame('dev', file_get_contents(RUNNING_ROOT . '/initialized'));
         self::assertFileDoesNotExist(RUNNING_ROOT . '/http-document.html');
         self::assertFileDoesNotExist(RUNNING_ROOT . '/server-created');
-        self::assertDirectoryDoesNotExist(RUNNING_ROOT . '/.easyswoole');
+        self::assertDirectoryDoesNotExist(RUNNING_ROOT . '/Temp/.easyswoole');
     }
 
     public function testBuildUsesCustomDispatcherDirectoryAndNamespaceFromGlobalInitialization(): void
@@ -123,7 +123,7 @@ final class HttpCommandTest extends FilesystemTestCase
         self::assertSame('App\\Api\\Index', $document['groups'][0]['controller']);
         self::assertSame('/sample', $document['groups'][0]['apis'][0]['path']);
         self::assertFileDoesNotExist(RUNNING_ROOT . '/server-created');
-        self::assertDirectoryDoesNotExist(RUNNING_ROOT . '/.easyswoole');
+        self::assertDirectoryDoesNotExist(RUNNING_ROOT . '/Temp/.easyswoole');
     }
 
     public function testBuildResolvesRelativeOutputAgainstRuntimeRootRegardlessOfWorkingDirectory(): void
@@ -182,7 +182,7 @@ final class HttpCommandTest extends FilesystemTestCase
         $document = $this->documentData(RUNNING_ROOT . '/http-document.html');
         $apis = array_column($document['groups'][0]['apis'], null, 'action');
         self::assertSame('/hello/{who}', $apis['test']['path']);
-        self::assertDirectoryDoesNotExist(RUNNING_ROOT . '/.easyswoole');
+        self::assertDirectoryDoesNotExist(RUNNING_ROOT . '/Temp/.easyswoole');
     }
 
     public static function failedChecks(): iterable

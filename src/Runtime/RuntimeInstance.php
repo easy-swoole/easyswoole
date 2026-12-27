@@ -11,14 +11,14 @@ use RuntimeException;
 use UnexpectedValueException;
 use Throwable;
 
-/** 本机实例占用和定位文件，不承担组件就绪判断。 */
+/** TEMP_DIR 下的实例占用和定位文件，不读取项目配置或判断组件就绪。 */
 final class RuntimeInstance
 {
     public const PROTOCOL_VERSION = 1;
     public readonly string $runId;
     private mixed $occupancy = null;
 
-    public function __construct(public readonly string $root, public readonly string $mode)
+    public function __construct(public readonly string $tempDir, public readonly string $mode)
     {
         if ($mode === '' || basename($mode) !== $mode || str_contains($mode, "\0")) {
             throw new InvalidArgumentException('invalid run mode');
@@ -26,7 +26,7 @@ final class RuntimeInstance
         $this->runId = bin2hex(random_bytes(16));
     }
 
-    public function path(): string { return $this->root . '/.easyswoole/' . $this->mode . '.json'; }
+    public function path(): string { return rtrim($this->tempDir, '/') . '/.easyswoole/' . $this->mode . '.json'; }
 
     /** 普通启动立即检查；重启可在指定时间内等待旧实例释放占用。 */
     public function acquire(float $timeout = 0): void

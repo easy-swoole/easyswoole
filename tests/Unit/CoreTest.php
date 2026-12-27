@@ -495,7 +495,7 @@ final class CoreTest extends FrameworkTestCase
         self::assertSame([], ServerManager::getInstance()->getEventRegister()->all());
 
         // 原 Core 实例仍然存在，新的占用者应能取得同目录、同模式的锁。
-        $next = new RuntimeInstance(RUNNING_ROOT, $core->runMode());
+        $next = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, $core->runMode());
         try {
             $next->acquire();
             self::assertFileDoesNotExist($next->path());

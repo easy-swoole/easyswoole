@@ -31,7 +31,7 @@ final class CrontabTest extends FrameworkTestCase
     {
         Core::getInstance()->runMode($mode);
         $cron = new Crontab();
-        self::assertSame('/tmp', $cron->getConfig()->getTempDir());
+        self::assertSame(EASYSWOOLE_TEMP_DIR, $cron->getConfig()->getTempDir());
         self::assertSame("CustomApp.{$mode}", $cron->getConfig()->getServerName());
         self::assertSame(0, $cron->schedulerTable()->count());
     }
@@ -44,7 +44,7 @@ final class CrontabTest extends FrameworkTestCase
         $config->setOnException(static function (): void { throw new LogicException('Old handler'); });
         $cron = new Crontab($config);
         self::assertSame($config, $cron->getConfig());
-        self::assertSame('/tmp', $config->getTempDir());
+        self::assertSame(EASYSWOOLE_TEMP_DIR, $config->getTempDir());
         self::assertSame('CustomApp.dev', $config->getServerName());
         self::assertIsCallable($config->getOnException());
     }

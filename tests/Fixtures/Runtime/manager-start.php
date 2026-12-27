@@ -16,7 +16,7 @@ $register->set(EventRegister::onRequest,
     static function ($request, $response): void { $response->end('raw request'); });
 $register->set(EventRegister::onWorkerStart,
     static function ($server, int $workerId): void {
-        file_put_contents(RUNNING_ROOT . '/events', "workerStart:{$workerId}\n", FILE_APPEND);
-        file_put_contents(RUNNING_ROOT . '/replaced-worker-start', 'yes');
+        file_put_contents(EASYSWOOLE_TEMP_DIR . '/events', "workerStart:{$workerId}\n", FILE_APPEND);
+        file_put_contents(EASYSWOOLE_TEMP_DIR . '/replaced-worker-start', 'yes');
     });
 ServerManager::getInstance()->start();
