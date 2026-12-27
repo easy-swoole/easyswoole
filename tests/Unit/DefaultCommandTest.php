@@ -14,7 +14,7 @@ use PHPUnit\Framework\TestCase;
 
 final class DefaultCommandTest extends TestCase
 {
-    public function testPublicCommandPathsArePreserved(): void
+    public function testBuiltInCommandDefinitionsAndFactoriesAreComplete(): void
     {
         $app = new Application(); $app->addProvider(new DefaultCommandProvider());
         $expected = ['install', 'http check', 'http build-doc', 'server start', 'server stop', 'server restart', 'server reload', 'server status',
@@ -37,33 +37,20 @@ final class DefaultCommandTest extends TestCase
         }
     }
 
-    public function testHttpGroupHelpDoesNotInitializeFramework(): void
+    public function testInvalidInputDoesNotInitializeFrameworkOrCreateCommands(): void
     {
         $app = new class extends CommandRunner {
             public int $initializations = 0;
             protected function initializeRuntime(?string $mode): void { ++$this->initializations; }
         };
-        self::assertArrayHasKey('http', $app->registry()->definitions());
-        foreach ([['http'], ['http', 'check', '--help'], ['http', 'build-doc', '--help']] as $argv) {
-            $result = $app->dispatch($argv);
-            self::assertSame(0, $result->exitCode);
-            self::assertStringContainsString('http', $result->message);
-        }
-        self::assertSame(0, $app->initializations);
-    }
-
-    public function testHelpAndInvalidInputDoNotInitializeFramework(): void
-    {
-        $app = new class extends CommandRunner {
-            public int $initializations = 0;
-            protected function initializeRuntime(?string $mode): void { ++$this->initializations; }
-        };
-        foreach ([[], ['server'], ['server', 'start', '--help'], ['server', 'restart', '--help'], ['help', 'process', 'kill']] as $argv) {
-            self::assertSame(0, $app->dispatch($argv)->exitCode);
+        foreach ($app->registry()->definitions() as $definition) {
+            $app->registry()->replace($definition, static function (): CommandInterface {
+                self::fail('参数校验失败不应创建业务命令');
+            });
         }
         foreach ([['process', 'kill', '--pid=bad'], ['server', 'start', '--mode'], ['server', 'restart', '--d=invalid'], ['server', 'restart', '--unknown'],
             ['crontab', 'setCrontabRule'], ['task', 'reload', '--timeout=0'], ['server', 'typo']] as $argv) {
-            self::assertSame(2, $app->dispatch($argv)->exitCode);
+            self::assertSame(2, $app->dispatch($argv)->exitCode, implode(' ', $argv));
         }
         foreach ([[], ['--rolling=false']] as $options) {
             $result = $app->dispatch(['task', 'reload', '--timeout=10', ...$options]);
@@ -93,7 +80,7 @@ final class DefaultCommandTest extends TestCase
         }
     }
 
-    public function testExistingOptionSpellingsAndValuesBind(): void
+    public function testBuiltInOptionNamesAliasesAndDefaultsBind(): void
     {
         $app = new Application();
         $app->addProvider(new DefaultCommandProvider());
@@ -122,29 +109,6 @@ final class DefaultCommandTest extends TestCase
         }
     }
 
-    public function testHelpUsesCommandAndActionHierarchyWithoutInitializingRuntime(): void
-    {
-        $app = new class extends CommandRunner {
-            public int $initializations = 0;
-            protected function initializeRuntime(?string $mode): void { ++$this->initializations; }
-        };
-        $root = $app->dispatch([])->message;
-        self::assertStringContainsString('current support command is:', $root);
-        foreach (['install', 'server', 'process', 'crontab', 'task', 'EasySwoole server manager'] as $text) {
-            self::assertStringContainsString($text, $root);
-        }
-        self::assertStringNotContainsString('--mode', $root);
-        $server = $app->dispatch(['server'])->message;
-        self::assertStringContainsString('current support action is:', $server);
-        foreach (['start', 'stop', 'reload', 'status', '--d', '--mode', '--force'] as $text) {
-            self::assertStringContainsString($text, $server);
-        }
-        $start = $app->dispatch(['server', 'start', '--help'])->message;
-        self::assertStringContainsString('--d', $start);
-        self::assertStringNotContainsString('--force', $start);
-        self::assertSame(0, $app->initializations);
-    }
-
     public function testReloadHelpStatesNativeWorkerScopeAndKeepsExistingOptions(): void
     {
         $app = new Application();
@@ -158,26 +122,45 @@ final class DefaultCommandTest extends TestCase
         self::assertSame(['mode'], array_keys($reload->options()));
     }
 
-    public function testEveryGroupShowsEmptyActionHelpWithoutCreatingItsCommand(): void
+    public function testHelpListsCommandsGroupsAndActionsWithoutInitializingOrCreatingCommands(): void
     {
-        $app = new Application();
-        $app->addProvider(new DefaultCommandProvider());
-        foreach ($app->registry()->definitions() as $definition) {
+        $app = new class extends CommandRunner {
+            public int $initializations = 0;
+            protected function initializeRuntime(?string $mode): void { ++$this->initializations; }
+        };
+        $definitions = $app->registry()->definitions();
+        foreach ($definitions as $definition) {
+            $app->registry()->replace($definition, static function (): CommandInterface {
+                self::fail('帮助不应创建命令或其业务依赖');
+            });
+        }
+        $root = $app->dispatch([]);
+        self::assertSame(0, $root->exitCode);
+        self::assertStringContainsString('current support command is:', $root->message);
+        self::assertStringNotContainsString('--mode', $root->message);
+        foreach ($definitions as $definition) {
+            self::assertStringContainsString($definition->name, $root->message);
+            self::assertStringContainsString($definition->summary(), $root->message);
             if (!$definition->hasActions()) {
                 continue;
             }
-            $app->registry()->replace($definition, static function (): CommandInterface {
-                self::fail('空 action 帮助不应创建命令或其业务依赖');
-            });
-            $result = $app->dispatch([$definition->name]);
-            self::assertSame(0, $result->exitCode);
-            self::assertStringContainsString('current support action is:', $result->message);
+            $group = $app->dispatch([$definition->name]);
+            self::assertSame(0, $group->exitCode);
+            self::assertStringContainsString('current support action is:', $group->message);
             foreach ($definition->actions() as $action) {
-                self::assertStringContainsString($action->name, $result->message);
+                self::assertStringContainsString($action->name, $group->message);
+                $help = $app->dispatch([$definition->name, $action->name, '--help']);
+                self::assertSame(0, $help->exitCode);
+                self::assertStringContainsString('Usage:', $help->message);
                 foreach ($action->options() as $option) {
-                    self::assertStringContainsString('--' . $option->name, $result->message);
+                    self::assertStringContainsString('--' . $option->name, $group->message);
+                    self::assertStringContainsString('--' . $option->name, $help->message);
                 }
             }
         }
+        $start = $app->dispatch(['server', 'start', '--help']);
+        self::assertStringNotContainsString('--force', $start->message);
+        self::assertSame(0, $app->dispatch(['help', 'process', 'kill'])->exitCode);
+        self::assertSame(0, $app->initializations);
     }
 }

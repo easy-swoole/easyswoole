@@ -7,16 +7,13 @@ namespace EasySwoole\EasySwoole\Test\Unit;
 use EasySwoole\Crontab\Config as CrontabConfig;
 use EasySwoole\EasySwoole\Ability\Crontab;
 use EasySwoole\EasySwoole\AbstractInterface\Log\TriggerInterface;
-use EasySwoole\EasySwoole\Config;
 use EasySwoole\EasySwoole\Core;
-use EasySwoole\EasySwoole\Internal\Bridge\BaseService;
 use EasySwoole\EasySwoole\Test\Support\FrameworkTestCase;
 use EasySwoole\EasySwoole\Trigger;
 use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
-use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
 #[RunTestsInSeparateProcesses]

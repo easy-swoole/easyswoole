@@ -270,4 +270,14 @@ final class BridgeClientTest extends FrameworkTestCase
         });
         self::assertSame(1, $received);
     }
+
+    public function testRunCreatesOrReusesCoroutineAndPropagatesErrors(): void
+    {
+        $client = new BridgeClient(sys_get_temp_dir(), 'dev');
+        $cid = $client->run(fn () => Coroutine::getCid());
+        self::assertGreaterThanOrEqual(0, $cid);
+        self::assertTrue($client->run(fn () => $client->run(fn () => Coroutine::getCid()) === Coroutine::getCid()));
+        $this->expectExceptionMessage('callback failed');
+        $client->run(static fn () => throw new RuntimeException('callback failed'));
+    }
 }

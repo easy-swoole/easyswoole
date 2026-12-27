@@ -20,15 +20,12 @@ final class ConfigTest extends FilesystemTestCase
         self::assertSame(['server' => ['port' => 9501]], $config->toArray());
     }
 
-    public function testMergePreservesOtherKeysAndLoadReplacesThem(): void
+    public function testLoadReplacesConfigurationAndClearEmptiesIt(): void
     {
         $config = new Config();
-        $config->load(['server' => ['port' => 9501, 'host' => 'localhost'], 'keep' => true]);
-        self::assertTrue($config->merge(['server' => ['port' => 9502]]));
-        self::assertSame(['port' => 9502, 'host' => 'localhost'], $config->getConf('server'));
-        self::assertTrue($config->getConf('keep'));
+        $config->load(['server' => ['port' => 9501], 'keep' => true]);
         self::assertTrue($config->load(['fresh' => true]));
-        self::assertNull($config->getConf('server'));
+        self::assertSame(['fresh' => true], $config->toArray());
         self::assertTrue($config->clear());
         self::assertSame([], $config->toArray());
     }
@@ -44,14 +41,16 @@ final class ConfigTest extends FilesystemTestCase
         self::assertSame('second', $config->getConf('source'));
     }
 
-    public function testFileMergeAndReplacement(): void
+    public function testPhpFileMergesNestedKeysOrReplacesConfiguration(): void
     {
         $config = new Config();
-        $config->load(['keep' => true]);
-        self::assertTrue($config->loadFile($this->fixture('merge.php', '<?php return ["port" => 9501];')));
+        $config->load(['keep' => true, 'server' => ['host' => 'localhost', 'setting' => ['workers' => 4, 'daemonize' => true]]]);
+        $path = $this->fixture('nested.php', '<?php return ["server" => ["setting" => ["workers" => 8]]];');
+        self::assertTrue($config->loadFile($path));
+        self::assertSame(['host' => 'localhost', 'setting' => ['workers' => 8, 'daemonize' => true]], $config->getConf('server'));
         self::assertTrue($config->getConf('keep'));
-        self::assertTrue($config->loadFile($this->fixture('replace.php', '<?php return ["port" => 9502];'), false));
-        self::assertSame(['port' => 9502], $config->toArray());
+        self::assertTrue($config->loadFile($path, false));
+        self::assertSame(['server' => ['setting' => ['workers' => 8]]], $config->toArray());
     }
 
     public function testInvalidFilesDoNotChangeConfiguration(): void
@@ -65,31 +64,20 @@ final class ConfigTest extends FilesystemTestCase
         self::assertSame(['keep' => true], $config->toArray());
     }
 
-    public function testDirectoryLoadsNestedConfigurationFiles(): void
+    public function testDirectoryRecursivelyLoadsAndMergesSharedSections(): void
     {
         mkdir($this->directory . '/nested');
-        $this->fixture('first.php', '<?php return ["first" => 1];');
-        $this->fixture('nested/second.php', '<?php return ["second" => 2];');
+        $this->fixture('host.php', '<?php return ["server" => ["host" => "localhost"]];');
+        $this->fixture('nested/port.php', '<?php return ["server" => ["port" => 9501]];');
         $config = new Config();
+        $config->load(['server' => ['setting' => ['workers' => 4]]]);
         self::assertTrue($config->loadDir($this->directory));
-        self::assertSame(1, $config->getConf('first'));
-        self::assertSame(2, $config->getConf('second'));
+        self::assertSame('localhost', $config->getConf('server.host'));
+        self::assertSame(9501, $config->getConf('server.port'));
+        self::assertSame(4, $config->getConf('server.setting.workers'));
         $config->clear();
         self::assertTrue($config->loadDir($this->directory));
-        self::assertSame(['first' => 1, 'second' => 2], $config->toArray());
-    }
-
-    public function testIniSectionsMergeAndReplace(): void
-    {
-        $path = $this->fixture('env.ini', "[database]\nhost=localhost\nport=3306\n");
-        $config = new Config();
-        $config->load(['keep' => true]);
-        self::assertTrue($config->loadEnv($path));
-        self::assertSame('localhost', $config->getConf('database.host'));
-        self::assertSame('3306', $config->getConf('database.port'));
-        self::assertTrue($config->getConf('keep'));
-        self::assertTrue($config->loadEnv($path, false));
-        self::assertNull($config->getConf('keep'));
+        self::assertEquals(['server' => ['host' => 'localhost', 'port' => 9501]], $config->toArray());
     }
 
     public function testMergeRecursesAndReplacesValuesWithoutConvertingThemToArrays(): void
@@ -121,36 +109,16 @@ final class ConfigTest extends FilesystemTestCase
         self::assertSame($before, $config->toArray());
     }
 
-    public function testPhpFileMergePreservesSiblingKeys(): void
+    public function testIniFileMergesSectionKeysOrReplacesConfiguration(): void
     {
         $config = new Config();
-        $config->load(['server' => ['host' => 'localhost', 'setting' => ['workers' => 4, 'daemonize' => true]]]);
-        $path = $this->fixture('nested.php', '<?php return ["server" => ["setting" => ["workers" => 8]]];');
-        self::assertTrue($config->loadFile($path));
-        self::assertSame(['host' => 'localhost', 'setting' => ['workers' => 8, 'daemonize' => true]], $config->getConf('server'));
-    }
-
-    public function testDirectoryMergePreservesSharedConfigurationSection(): void
-    {
-        $this->fixture('host.php', '<?php return ["server" => ["host" => "localhost"]];');
-        $this->fixture('port.php', '<?php return ["server" => ["port" => 9501]];');
-        $config = new Config();
-        $config->load(['server' => ['setting' => ['workers' => 4]]]);
-        self::assertTrue($config->loadDir($this->directory));
-        self::assertSame('localhost', $config->getConf('server.host'));
-        self::assertSame(9501, $config->getConf('server.port'));
-        self::assertSame(4, $config->getConf('server.setting.workers'));
-    }
-
-    public function testIniMergePreservesSectionKeysAndReplacementRemovesThem(): void
-    {
-        $config = new Config();
-        $config->load(['database' => ['host' => 'localhost', 'port' => '3306']]);
-        $path = $this->fixture('override.ini', "[database]\nport=3307\n");
+        $config->load(['keep' => true, 'database' => ['host' => 'localhost', 'port' => '3306']]);
+        $path = $this->fixture('override.ini', "[database]\nport=3307\nuser=app\n");
         self::assertTrue($config->loadEnv($path));
-        self::assertSame(['host' => 'localhost', 'port' => '3307'], $config->getConf('database'));
+        self::assertSame(['host' => 'localhost', 'port' => '3307', 'user' => 'app'], $config->getConf('database'));
+        self::assertTrue($config->getConf('keep'));
         self::assertTrue($config->loadEnv($path, false));
-        self::assertSame(['port' => '3307'], $config->getConf('database'));
+        self::assertSame(['database' => ['port' => '3307', 'user' => 'app']], $config->toArray());
     }
 
     public function testRepeatedFileLoadReappliesConfiguration(): void

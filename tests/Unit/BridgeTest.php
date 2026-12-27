@@ -55,7 +55,7 @@ final class BridgeTest extends FilesystemTestCase
         self::assertSame('original', $bridge->dispatch('app.stats')->data);
     }
 
-    public function testBridgeUsesNewProcessDefinitionAndStableRuntimeIdentity(): void
+    public function testBridgeProcessHasStableRuntimeIdentityAndDefaultPacketSize(): void
     {
         define('EASYSWOOLE_TEMP_DIR', '/tmp');
         $bridge = new BridgeProcess(new RuntimeInstance(RUNNING_ROOT, 'produce'), $this->createStub(BaseService::class), new Bridge());

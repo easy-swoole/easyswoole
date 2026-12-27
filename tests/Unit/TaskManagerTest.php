@@ -14,7 +14,6 @@ use EasySwoole\Task\Config as TaskConfig;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
-use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
 #[RunTestsInSeparateProcesses]

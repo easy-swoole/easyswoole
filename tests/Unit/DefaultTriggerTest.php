@@ -78,22 +78,21 @@ final class DefaultTriggerTest extends TestCase
         }
     }
 
-    public function testThrowableIncludesLocationAndCustomCategory(): void
+    public static function throwableCategories(): iterable
+    {
+        yield '默认分类' => [null, 'trigger'];
+        yield '自定义分类' => ['custom', 'custom'];
+    }
+
+    #[DataProvider('throwableCategories')]
+    public function testThrowableIncludesLocationAndCategory(?string $category, string $expected): void
     {
         $exception = new RuntimeException('failure');
         $handler = $this->createMock(LoggerInterface::class);
         $handler->expects(self::once())->method('log')->with(
-            "failure at file:{$exception->getFile()} line:{$exception->getLine()}", LogLevelEnum::ERROR, 'custom'
+            "failure at file:{$exception->getFile()} line:{$exception->getLine()}", LogLevelEnum::ERROR, $expected
         )->willReturn(true);
         $this->installLogger($handler);
-        (new DefaultTrigger())->throwable($exception, 'custom');
-    }
-
-    public function testThrowableDefaultsToTriggerCategory(): void
-    {
-        $handler = $this->createMock(LoggerInterface::class);
-        $handler->expects(self::once())->method('log')->with(self::stringContains('failure at file:'), LogLevelEnum::ERROR, 'trigger')->willReturn(true);
-        $this->installLogger($handler);
-        (new DefaultTrigger())->throwable(new RuntimeException('failure'));
+        (new DefaultTrigger())->throwable($exception, $category);
     }
 }

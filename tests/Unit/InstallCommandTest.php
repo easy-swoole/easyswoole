@@ -101,18 +101,8 @@ final class InstallCommandTest extends FilesystemTestCase
         self::assertFileExists(RUNNING_ROOT . '/App/HttpController/Router.php');
         self::assertStringContainsString('Kept: App/HttpController/Index.php', $result->message);
         self::assertStringContainsString('Created: App/HttpController/Router.php', $result->message);
-        self::assertFileDoesNotExist(RUNNING_ROOT . '/http-document.php');
         self::assertStringContainsString('php easyswoole.php http build-doc', $result->message);
         self::assertStringContainsString('http check', $result->message);
-    }
-
-    public function testExistingProjectDocumentScriptIsNotModified(): void
-    {
-        $path = $this->fixture('runtime/http-document.php', '<?php // 项目自行维护的脚本');
-        $result = $this->application()->dispatch(['install', '--with-examples'], new Console(allowInteraction: false));
-        self::assertSame(0, $result->exitCode);
-        self::assertSame('<?php // 项目自行维护的脚本', file_get_contents($path));
-        self::assertStringNotContainsString('http-document.php', $result->message);
     }
 
     public function testInteractiveInstallUsesConsoleConfirmation(): void

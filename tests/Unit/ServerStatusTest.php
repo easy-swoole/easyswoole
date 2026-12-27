@@ -124,7 +124,7 @@ final class ServerStatusTest extends TestCase
     }
 
     #[DataProvider('asciiStatusSections')]
-    public function testAsciiStatusOutputRemainsExactlyTheSame(array $values, bool $environment, string $expected): void
+    public function testAsciiStatusUsesPairedColumnsAndSeparatePathRows(array $values, bool $environment, string $expected): void
     {
         self::assertSame($expected, Utility::formatStatusSection($values, $environment));
     }
@@ -143,25 +143,6 @@ final class ServerStatusTest extends TestCase
     {
         $result = $this->execute(['env' => [], 'runtime' => ['start_time' => 0]]);
         self::assertMatchesRegularExpression('/start_time +: -/', $result->message);
-    }
-
-    public function testRuntimePairsMetricsAndKeepsOddLastItem(): void
-    {
-        $result = $this->execute(['env' => [], 'runtime' => [
-            'start_time' => 1700000000, 'worker_num' => 2,
-            'connection_num' => 0, 'request_count' => 123,
-            'coroutine_num' => 1,
-        ]]);
-        $runtime = explode("\n\nRuntime\n", $result->message)[1];
-        $rows = explode(PHP_EOL, $runtime);
-        self::assertCount(3, $rows);
-        self::assertStringContainsString('start_time', $rows[0]);
-        self::assertStringContainsString('worker_num', $rows[0]);
-        self::assertStringContainsString('connection_num', $rows[1]);
-        self::assertStringContainsString('request_count', $rows[1]);
-        self::assertStringContainsString('coroutine_num', $rows[2]);
-        self::assertSame(1, substr_count($rows[2], ' : '));
-        self::assertSame(strpos($rows[0], 'worker_num'), strpos($rows[1], 'request_count'));
     }
 
     public function testRuntimeEvenItemsAndLongValuesDoNotOverlap(): void

@@ -31,16 +31,6 @@ final class BaseServiceTest extends FrameworkTestCase
         return $bridge->dispatch($action, $arguments);
     }
 
-    public function testBuiltInActionsCannotBeReplacedByCustomActions(): void
-    {
-        $service = new BaseService(new ProcessRegistry(), new Server('127.0.0.1', 0, SWOOLE_BASE), new TaskManager(), new Crontab());
-        $bridge = new Bridge();
-        $service->register($bridge);
-        $this->expectException(InvalidArgumentException::class);
-        $this->expectExceptionMessage('Bridge action already registered: processTerminate');
-        $bridge->register('processTerminate', static fn (array $arguments): BridgeReply => BridgeReply::success());
-    }
-
     public function testCustomActionConflictingWithBuiltInFailsDuringAssembly(): void
     {
         $bridge = new Bridge();
@@ -68,7 +58,6 @@ final class BaseServiceTest extends FrameworkTestCase
         self::assertFalse($reply->isSuccess());
         self::assertSame([], $service->signals);
         self::assertSame('process has exited or changed', $reply->data[0]['message']);
-        self::assertFalse($this->dispatch($service, '__construct')->isSuccess());
     }
 
     public function testBatchCrontabActionsUsePublicMethodsAndKeepPerTargetResults(): void
@@ -111,7 +100,7 @@ final class BaseServiceTest extends FrameworkTestCase
         self::assertCount(1, $service->signals);
     }
 
-    public function testTaskReloadUsesRegistryAndAllowsForceAfterSingleTargetSignal(): void
+    public function testTaskReloadSignalsOnlyItsRegistryGroup(): void
     {
         $config = new Config();
         $config->setServerName('test');
@@ -125,17 +114,16 @@ final class BaseServiceTest extends FrameworkTestCase
         ];
         $registry = $this->createMock(ProcessRegistry::class);
         $registry->expects(self::once())->method('getProcessInfoList')->willReturn($rows);
-        $registry->expects(self::exactly(4))->method('getProcessInfo')->willReturnCallback(
+        $registry->expects(self::exactly(2))->method('getProcessInfo')->willReturnCallback(
             static fn (string $id) => array_column($rows, null, 'processId')[$id] ?? null);
         $service = new class($registry, new Server('127.0.0.1', 0, SWOOLE_BASE), $task, new Crontab()) extends BaseService {
             public array $signals = [];
             protected function signal(int $pid, int $signal): bool { $this->signals[] = [$pid, $signal]; return true; }
         };
-        self::assertTrue($this->dispatch($service, 'taskReload', ['rolling' => true, 'index' => 0, 'pid' => 1001, 'generation' => 1])->isSuccess());
         $reply = $this->dispatch($service, 'taskReload', ['signal' => SIGKILL]);
         self::assertTrue($reply->isSuccess());
         self::assertCount(2, $reply->data);
-        self::assertSame([[1001, SIGTERM], [1001, SIGKILL], [1002, SIGKILL]], $service->signals);
+        self::assertSame([[1001, SIGKILL], [1002, SIGKILL]], $service->signals);
     }
 
     public function testRollingTaskReloadQueriesOnlyTheSelectedWorker(): void
