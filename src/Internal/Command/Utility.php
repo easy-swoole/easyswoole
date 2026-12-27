@@ -61,6 +61,10 @@ LOGO;
         $displayItem['listen port'] = $conf->getConf('MAIN_SERVER.PORT');
         $data = $conf->getConf('MAIN_SERVER.SETTING');
         $displayItem = $displayItem + $data;
+        // 启动和运行侧状态展示共用当前有效 UID，不把数字当作用户名写回配置。
+        if (empty($displayItem['user'])) {
+            $displayItem['user'] = (string) posix_geteuid();
+        }
         $displayItem['swoole version'] = phpversion('swoole');
         $displayItem['php version'] = phpversion();
         $displayItem['easyswoole version'] = SysConst::EASYSWOOLE_VERSION;

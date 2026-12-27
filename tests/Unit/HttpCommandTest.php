@@ -97,6 +97,7 @@ final class HttpCommandTest extends FilesystemTestCase
         $this->fixture('app/App/HttpController/Router.php', '<?php throw new RuntimeException("Router must not be initialized");');
         $result = $this->runner->dispatch(['http', 'check']);
         self::assertSame(0, $result->exitCode, $result->message);
+        self::assertSame('HTTP annotation check passed: ' . EASYSWOOLE_ROOT . '/App/HttpController', $result->message);
         self::assertSame(['path' => EASYSWOOLE_ROOT . '/App/HttpController'], $result->data);
         self::assertSame('dev', file_get_contents(RUNNING_ROOT . '/initialized'));
         self::assertFileDoesNotExist(RUNNING_ROOT . '/http-document.html');
@@ -117,7 +118,8 @@ final class HttpCommandTest extends FilesystemTestCase
             PHP));
         $result = $this->runner->dispatch(['http', 'build-doc', '--mode=produce']);
         self::assertSame(0, $result->exitCode, $result->message);
-        self::assertSame($path, $result->data['path']);
+        self::assertSame('HTTP documentation generated: ' . RUNNING_ROOT . '/http-document.html', $result->message);
+        self::assertSame(['path' => $path, 'output' => RUNNING_ROOT . '/http-document.html'], $result->data);
         self::assertSame('produce', Core::getInstance()->runMode());
         $document = $this->documentData(RUNNING_ROOT . '/http-document.html');
         self::assertSame('App\\Api\\Index', $document['groups'][0]['controller']);
@@ -138,9 +140,24 @@ final class HttpCommandTest extends FilesystemTestCase
             chdir($cwd);
         }
         self::assertSame(0, $result->exitCode, $result->message);
-        self::assertSame(RUNNING_ROOT . '/docs/api.html', $result->data['output']);
+        self::assertSame('HTTP documentation generated: ' . RUNNING_ROOT . '/docs/api.html', $result->message);
+        self::assertSame(['path' => EASYSWOOLE_ROOT . '/App/HttpController', 'output' => RUNNING_ROOT . '/docs/api.html'], $result->data);
         self::assertNotEmpty($this->documentData($result->data['output'])['groups']);
         self::assertFileDoesNotExist(EASYSWOOLE_ROOT . '/docs/api.html');
+    }
+
+    public function testBuildWriteFailureReportsEnglishMessageWithoutSuccessData(): void
+    {
+        $this->controller();
+        $target = RUNNING_ROOT . '/occupied.html';
+        // 用目录占据目标路径，确保不同用户权限下都能稳定触发真实写入失败。
+        mkdir($target, 0700);
+        $result = $this->runner->dispatch(['http', 'build-doc', '--output=' . $target]);
+        self::assertSame(1, $result->exitCode);
+        self::assertSame('cannot write HTTP documentation: ' . $target, $result->message);
+        self::assertNull($result->data);
+        self::assertDirectoryExists($target);
+        self::assertFileDoesNotExist(RUNNING_ROOT . '/http-document.html');
     }
 
     public function testBuildUsesNativeDocumentFactoryRegisteredDuringInitialize(): void

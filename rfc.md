@@ -21,6 +21,7 @@
 - CLI 承担终端交互和多步骤编排，运行侧承担目标复核和实际操作，职责拆分以实际代码复杂度为依据。
 - 保留 Core 现有主流程方法及语义、应用生命周期、对外事件名称、参数形式和触发顺序。EventRegister 类型按目录组织统一归入 Runtime，事件文件引用相应类型；业务迁移重点放在 HTTP Annotation 5.x。
 - 默认事件与用户事件统一使用 `EasySwoole\EasySwoole\Runtime\EventRegister`。框架先注册默认回调，再调用 mainServerCreate；用户 set 可完整替换，add 按顺序追加，不设置不可覆盖的内部事件层。
+- EventRegister 按当前支持的 Swoole 原生事件校准：补充 beforeShutdown、beforeReload、afterReload、disconnect、beforeHandshakeResponse，移除不受支持的 timer；定时器通过 Swoole Timer API 独立注册。新增事件仅提供注册入口，不增加框架回调或改变生命周期顺序。
 - 旧 Component Process API 不兼容。自定义进程使用新版 Process 组件和全局 ProcessRegistry，不增加旧类型适配、自动迁移或旧定义检测。
 
 内置命令、Bridge 进程与服务实现、默认 HTTP 处理归入 `Internal`；公开 `Ability\Bridge` 提供动作注册和客户端入口，`Runtime\BridgeClient` 与 `Runtime\BridgeReply` 直接复用原客户端和回复实现。应用通过公开入口 `EasySwoole\EasySwoole\Ability\CommandRunner` 注册组件命令，继续使用独立 Command 组件已有接口。
@@ -102,7 +103,11 @@ Bridge 提供公开的 Ability\Bridge 单例，允许在原有 initialize 或 ma
 
 `server restart` 由 server 组直接编排，仅读取模式配置定位旧实例，先停止旧服务并等待实例锁释放，再执行原有初始化与启动链。退出阶段共用 --timeout 指定的预算，默认 15 秒，失败时不继续启动；默认 dev 模式、守护运行，其他运行模式必须显式传入 --mode，--d=false 可选择前台，--force 复用既有强制停止语义。server stop 同样支持 --timeout，两个操作均要求正的有限秒数并支持小数；未指定仍为 15 秒。停止或退出等待失败后不继续启动，也不在运行描述或 PID 文件缺失时自动降级为 start。帮助与输入校验不初始化应用，主流程和对外事件保持原有顺序。
 
-启动未显式配置 MAIN_SERVER.SETTING.user 时，通过 posix_geteuid()/posix_getpwuid() 写入启动进程的有效系统用户，用于后续控制台展示；显式用户配置保留。中文状态列按终端显示宽度对齐，Bridge 继续返回未经终端格式化的业务数据。
+主框架命令入口在初始化及构造业务命令前检查显式传入的 mode：空字符串明确报告“mode cannot be empty”，退出码为 2；未传参数沿用现有默认值，模式有值但配置不存在时继续报告配置加载失败，退出码为 1。帮助请求继续跳过值校验，不增加环境变量回退或改变其他模式名称校验。
+
+`server start` 未传 --d 时保留配置文件中的 daemonize 原值；显式 --d 或 --d=true 开启守护模式，--d=false 覆盖为前台模式。直接使用 Input::provided() 判断参数是否传入，不改变 restart 默认守护运行的约定。
+
+启动未显式配置 MAIN_SERVER.SETTING.user 时，通过 posix_geteuid()/posix_getpwuid() 查询有效用户名；有映射才写入 user 配置，无映射时不写入，让服务沿用当前进程身份。启动和状态展示共用 generateEnv()，缺少用户名时仅在展示数据中使用数字 UID；状态数据在运行侧生成，显式用户配置保留。中文状态列按终端显示宽度对齐，Bridge 继续返回未经终端格式化的业务数据。
 
 ### HTTP 入口与配置
 
@@ -120,7 +125,7 @@ HTTP_GLOBAL_ON_REQUEST、HTTP_GLOBAL_AFTER_REQUEST 和 HTTP_EXCEPTION_HANDLER �
 
 控制器内部的前置方法、参数绑定、业务执行和 `afterAction` 由 HTTP 组件负责。框架的结束钩子与控制器的 `afterAction` 分别按各自边界执行。
 
-业务可以处理参数错误、请求方法错误和业务异常。未处理的业务异常由框架记录；响应仍可重置时准备通用 500，完整异常及调用栈交给日志。当前默认正文固定为通用 Internal Server Error，不提供开发期详情开关。
+业务可以处理参数错误、请求方法错误和业务异常。未处理的业务异常由框架记录；响应仍可重置时准备通用 500。默认日志从外层到根因记录 previous 异常链，每层仅包含异常类型、消息、文件和行号，不输出调用栈，整条链作为一次 ERROR 日志写入；完整堆栈可由项目自定义 Trigger 按需记录。当前默认正文固定为通用 Internal Server Error，不提供开发期详情开关。默认控制台日志按标准输出的终端能力决定颜色，遵守 NO_COLOR，重定向输出纯文本；颜色判断不依赖服务状态。
 
 响应提交使用 HTTP 4.x 的 `send()`，默认异常响应通过 `reset()` 放弃尚未发送的旧正文、文件和全部业务响应头，再准备通用 500。逻辑结束、已开始分块、已提交或 detach 时不重置，按组件约定收尾。不预检原生可写性，提交失败按 `send()` 的实际返回或异常记录，不重试或补发。异常处理器再次抛出以及提交失败也必须有可验证的结果。
 
@@ -216,4 +221,4 @@ Crontab 通过组件公开接口暂停、恢复、修改规则和立即执行，
 
 ## 当前实现与验证记录
 
-上述默认初始化、HTTP 指令组、脚本模板移除、restart/timeout、调用层无交互开关、Bridge 扩展、HTTP 钩子缓存、日志改进、TEMP_DIR 统一定位和 Bridge Socket 命名均已在本地 4.x 实现，具体代码职责见 design.md。Core 的公开启动链、全局事件参数与服务事件顺序保持不变。最近一次完整回归为 327 个单元测试、1940 个断言及 182 项真实进程验收；环境与验证范围见设计文档。
+上述默认初始化、HTTP 指令组、脚本模板移除、restart/timeout、调用层无交互开关、Bridge 扩展、HTTP 钩子缓存、日志改进、TEMP_DIR 统一定位和 Bridge Socket 命名均已在本地 4.x 实现，具体代码职责见 design.md。Core 的公开启动链、全局事件参数与服务事件顺序保持不变。最近一次完整单元回归为 363 个测试、2098 个断言；真实进程验收最近通过 191 项检查，环境与验证范围见设计文档。

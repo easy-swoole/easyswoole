@@ -135,6 +135,93 @@ final class DefaultLoggerTest extends FilesystemTestCase
         self::assertMatchesRegularExpression('/^holder\n\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]\[WARNING\]\[app\]:message\n$/', $result['contents']);
     }
 
+    public static function consoleEnvironments(): iterable
+    {
+        yield '真实终端保留颜色' => [true, false, true];
+        yield '重定向到文件不带颜色' => [false, false, false];
+        yield '终端设置 NO_COLOR 不带颜色' => [true, true, false];
+    }
+
+    #[DataProvider('consoleEnvironments')]
+    public function testConsoleColorFollowsStdout(bool $terminal, bool $noColor, bool $colored): void
+    {
+        $script = $this->fixture('console-log.php', <<<'PHP'
+            <?php
+            use EasySwoole\EasySwoole\AbstractInterface\Log\LogLevelEnum;
+            use EasySwoole\EasySwoole\ServerManager;
+            use EasySwoole\EasySwoole\Utility\DefaultLogger;
+
+            require $argv[1];
+            // 仅设置子进程环境，避免宿主终端的配置影响断言。
+            putenv('TERM=xterm-256color');
+            putenv($argv[2] === '1' ? 'NO_COLOR=' : 'NO_COLOR');
+            $logger = new DefaultLogger(__DIR__, null);
+            $returns = [];
+            foreach ([LogLevelEnum::INFO, LogLevelEnum::NOTICE, LogLevelEnum::WARNING, LogLevelEnum::ERROR] as $level) {
+                $returns[] = $logger->console('中文 100% literal %s', $level, 'cli');
+            }
+            fwrite(STDERR, json_encode([
+                'terminal' => stream_isatty(STDOUT),
+                'serverManagerLoaded' => class_exists(ServerManager::class, false),
+                'returns' => $returns,
+            ], JSON_THROW_ON_ERROR));
+            PHP);
+        $outputFile = $this->directory . '/stdout.log';
+        $process = proc_open([PHP_BINARY, $script, dirname(__DIR__, 2) . '/vendor/autoload.php', $noColor ? '1' : '0'],
+            [0 => ['file', '/dev/null', 'r'], 1 => $terminal ? ['pty'] : ['file', $outputFile, 'w'], 2 => ['pipe', 'w']],
+            $pipes, $this->directory);
+        self::assertIsResource($process);
+        foreach ($pipes as $pipe) {
+            stream_set_blocking($pipe, false);
+        }
+        $output = '';
+        $error = '';
+        $deadline = microtime(true) + 5;
+        try {
+            do {
+                if ($terminal) {
+                    $output .= stream_get_contents($pipes[1]);
+                }
+                $error .= stream_get_contents($pipes[2]);
+                $status = proc_get_status($process);
+                if (!$status['running']) {
+                    break;
+                }
+                usleep(10000);
+            } while (microtime(true) < $deadline);
+        } finally {
+            if ($status['running']) {
+                proc_terminate($process, SIGKILL);
+            }
+            if ($terminal) {
+                $output .= stream_get_contents($pipes[1]);
+            }
+            $error .= stream_get_contents($pipes[2]);
+            foreach ($pipes as $pipe) {
+                fclose($pipe);
+            }
+            $exitCode = proc_close($process);
+        }
+        self::assertFalse($status['running'], '控制台日志子进程未及时退出');
+        self::assertSame(0, $exitCode >= 0 ? $exitCode : $status['exitcode'], $error);
+        $result = json_decode($error, true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame($terminal, $result['terminal']);
+        self::assertFalse($result['serverManagerLoaded']);
+        self::assertSame([true, true, true, true], $result['returns']);
+        if (!$terminal) {
+            $output = file_get_contents($outputFile);
+        }
+        // 只归一化终端换行和时间，精确检查各级颜色及日志正文。
+        $output = str_replace("\r\n", "\n", $output);
+        $output = preg_replace('/\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]/', '[time]', $output);
+        $expected = '';
+        foreach (['INFO' => '0;32', 'NOTICE' => '0;33', 'WARNING' => '0;31', 'ERROR' => '97;41'] as $level => $color) {
+            $line = "[time][{$level}][cli]:中文 100% literal %s";
+            $expected .= ($colored ? "\033[{$color}m{$line}\033[0m" : $line) . "\n";
+        }
+        self::assertSame($expected, $output);
+    }
+
     public static function consoleMessages(): iterable
     {
         yield 'ordinary text' => ['ordinary message', 'cli'];

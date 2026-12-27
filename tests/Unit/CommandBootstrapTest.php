@@ -272,6 +272,49 @@ final class CommandBootstrapTest extends FilesystemTestCase
         self::assertSame(RUNNING_ROOT . '/Log/produce.swoole.log', $config->getConf('MAIN_SERVER.SETTING.log_file'));
     }
 
+    public static function startupDaemonModes(): iterable
+    {
+        foreach (['未配置' => null, '配置前台' => false, '配置守护' => true] as $name => $configured) {
+            yield $name . '，未传参数' => [$configured, [], $configured];
+            yield $name . '，传 --d' => [$configured, ['--d'], true];
+            yield $name . '，传 --d=true' => [$configured, ['--d=true'], true];
+            yield $name . '，传 --d=false' => [$configured, ['--d=false'], false];
+        }
+    }
+
+    #[DataProvider('startupDaemonModes')]
+    public function testServerStartOnlyOverridesDaemonizeWhenProvided(?bool $configured, array $arguments, ?bool $expected): void
+    {
+        $this->fixture('runtime/EasySwooleEvent.php', '<?php');
+        define('EASYSWOOLE_TEMP_DIR', RUNNING_ROOT . '/Temp');
+        define('EASYSWOOLE_LOG_DIR', RUNNING_ROOT . '/Log');
+        Core::getInstance();
+        $settings = ['user' => 'runtime-user'];
+        if ($configured !== null) {
+            $settings['daemonize'] = $configured;
+        }
+        $config = Config::getInstance();
+        $config->load(['MAIN_SERVER' => ['SERVER_TYPE' => EASYSWOOLE_WEB_SERVER,
+            'LISTEN_ADDRESS' => '127.0.0.1', 'PORT' => 9501, 'SETTING' => $settings]]);
+        $console = new class extends Console {
+            public function line(string $text = '', bool $error = false): void
+            {
+                // 启动参数已写入配置，在创建服务前停止，避免单元测试真正守护化。
+                throw new RuntimeException('stop before creating server');
+            }
+        };
+        $app = new Application();
+        $app->addCommand(new ServerCommand());
+        $result = $app->dispatch(['server', 'start', ...$arguments], $console);
+        self::assertSame(1, $result->exitCode);
+        self::assertSame('stop before creating server', $result->message);
+        $expectedSettings = ['user' => 'runtime-user'];
+        if ($expected !== null) {
+            $expectedSettings['daemonize'] = $expected;
+        }
+        self::assertSame($expectedSettings, $config->getConf('MAIN_SERVER.SETTING'));
+    }
+
     public static function startupUsers(): iterable
     {
         yield '默认使用有效用户' => [null, ['name' => 'runtime-user'], 'runtime-user'];
@@ -297,6 +340,10 @@ final class CommandBootstrapTest extends FilesystemTestCase
                 $identity = $GLOBALS['serverStartIdentity'];
                 $identity->calls[] = ['getpwuid', $uid];
                 return $identity->account;
+            }
+            namespace EasySwoole\EasySwoole\Internal\Command;
+            function posix_geteuid(): int {
+                return $GLOBALS['serverStartIdentity']->uid;
             }
             PHP);
         require $functions;
@@ -326,13 +373,11 @@ final class CommandBootstrapTest extends FilesystemTestCase
             self::assertSame(1, $result->exitCode);
             self::assertSame($expectedUser, $config->getConf('MAIN_SERVER.SETTING.user'));
             self::assertSame($configuredUser === null ? [['geteuid'], ['getpwuid', 12345]] : [], $identity->calls);
+            self::assertSame('stop before creating server', $result->message);
+            self::assertCount(1, $console->messages);
+            self::assertMatchesRegularExpression('/user +: ' . preg_quote($expectedUser ?? '12345', '/') . '(?:\s|$)/', $console->messages[0]);
             if ($expectedUser === null) {
-                self::assertSame('cannot resolve system user for effective UID 12345', $result->message);
-                self::assertSame([], $console->messages);
-            } else {
-                self::assertSame('stop before creating server', $result->message);
-                self::assertCount(1, $console->messages);
-                self::assertStringContainsString($expectedUser, $console->messages[0]);
+                self::assertArrayNotHasKey('user', $config->getConf('MAIN_SERVER.SETTING'));
             }
             self::assertDirectoryDoesNotExist(RUNNING_ROOT . '/.easyswoole');
         } finally {
@@ -381,10 +426,17 @@ final class CommandBootstrapTest extends FilesystemTestCase
         self::assertStringContainsString('runtime information is unavailable', $result->message);
     }
 
-    public function testMissingConfigReturnsExecutionFailure(): void
+    public static function commandsWithMissingModeConfig(): iterable
+    {
+        yield '启动命令' => [['server', 'start']];
+        yield '管理命令' => [['server', 'status']];
+    }
+
+    #[DataProvider('commandsWithMissingModeConfig')]
+    public function testMissingConfigReturnsExecutionFailure(array $arguments): void
     {
         $this->fixture('runtime/EasySwooleEvent.php', '<?php');
-        $result = (new CommandRunner())->dispatch(['server', 'status', '--mode=missing']);
+        $result = (new CommandRunner())->dispatch([...$arguments, '--mode=missing']);
         self::assertSame(1, $result->exitCode);
         self::assertStringContainsString('can not load config file missing.php', $result->message);
     }

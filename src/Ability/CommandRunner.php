@@ -9,6 +9,7 @@ use EasySwoole\Command\Definition\CommandDefinition;
 use EasySwoole\Command\Result\CommandResult;
 use EasySwoole\Command\Console\Console;
 use EasySwoole\Command\Input\Input;
+use EasySwoole\Command\Exception\InputException;
 use EasySwoole\Component\Singleton;
 use EasySwoole\EasySwoole\Core;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommandProvider;
@@ -24,6 +25,9 @@ class CommandRunner extends Application
         parent::__construct('EasySwoole');
         $this->addProvider(new DefaultCommandProvider());
         $this->middleware(function (CommandDefinition $definition, Input $input, Console $console, callable $next): CommandResult {
+            if ($input->provided('mode') && $input->option('mode') === '') {
+                throw new InputException('mode cannot be empty');
+            }
             $action = $definition->actionDefinition($input->action());
             // 普通命令默认初始化，组或 action 可显式跳过；帮助与校验已由组件先处理。
             if ($action?->meta('runtime') ?? $definition->meta('runtime') ?? true) {

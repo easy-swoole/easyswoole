@@ -3,9 +3,9 @@
 namespace EasySwoole\EasySwoole\Utility;
 
 use EasySwoole\Command\Console\Color;
+use EasySwoole\Command\Console\Text;
 use EasySwoole\EasySwoole\AbstractInterface\Log\LoggerInterface;
 use EasySwoole\EasySwoole\AbstractInterface\Log\LogLevelEnum;
-use EasySwoole\EasySwoole\ServerManager;
 use Swoole\Coroutine;
 use Swoole\Coroutine\System;
 
@@ -44,12 +44,8 @@ class DefaultLogger implements LoggerInterface
             $category = 'debug';
         }
         $str = "[{$time}][{$levelStr}][{$category}]:{$msg}";
-        /**
-         * 守护模式下不能输出色彩控制
-         */
-        $is = ServerManager::getInstance()->isStart();
-        $isD = ServerManager::getInstance()->isDaemonize();
-        if((!$is) || (!$isD)){
+        // 按标准输出的终端能力决定颜色，同时遵守 NO_COLOR。
+        if (Text::supportsColor(STDOUT)) {
             switch($logLevel){
                 case LogLevelEnum::INFO:{
                     $str = Color::info($str);

@@ -19,7 +19,6 @@ use EasySwoole\EasySwoole\Internal\Command\ServerControlService;
 use EasySwoole\EasySwoole\Internal\Command\Utility;
 use EasySwoole\EasySwoole\Internal\Deadline;
 use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
-use RuntimeException;
 use UnexpectedValueException;
 
 /** 服务组命令集中声明操作，帮助和参数校验交给 Command 组件。 */
@@ -95,18 +94,16 @@ class ServerCommand implements CommandInterface
         $result = new CommandResult();
         defined('EASYSWOOLE_RUNNING') or define('EASYSWOOLE_RUNNING', true);
         $conf = Config::getInstance();
-        $daemonize = $input->option('d');
-        if ($daemonize) {
-            $conf->setConf("MAIN_SERVER.SETTING.daemonize", $daemonize);
+        if ($input->provided('d')) {
+            $conf->setConf('MAIN_SERVER.SETTING.daemonize', $input->option('d'));
         }
         if (empty($conf->getConf('MAIN_SERVER.SETTING.user'))) {
-            // 使用启动进程的有效身份，供启动输出和后续状态查询读取。
+            // 有用户名映射时明确写入；无映射时沿用当前进程身份。
             $uid = posix_geteuid();
             $user = posix_getpwuid($uid);
-            if ($user === false) {
-                throw new RuntimeException("cannot resolve system user for effective UID {$uid}");
+            if ($user !== false) {
+                $conf->setConf('MAIN_SERVER.SETTING.user', $user['name']);
             }
-            $conf->setConf('MAIN_SERVER.SETTING.user', $user['name']);
         }
         $displayItem = Utility::generateEnv(Config::getInstance(), Core::getInstance()->runMode());
         $msg = Utility::easySwooleLog() . "\nEnvironment\n";

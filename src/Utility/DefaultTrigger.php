@@ -36,8 +36,14 @@ class DefaultTrigger implements TriggerInterface
         if(empty($category)){
             $category = 'trigger';
         }
-        $msg = "{$throwable->getMessage()} at file:{$throwable->getFile()} line:{$throwable->getLine()}";
-        Logger::getInstance()->log($msg, LogLevelEnum::ERROR, $category);
+        // 从外层到根因保留摘要，默认日志不展开调用栈。
+        $messages = [];
+        do {
+            $messages[] = ($messages === [] ? '' : 'Previous ') . $throwable::class
+                . ": {$throwable->getMessage()} in {$throwable->getFile()}:{$throwable->getLine()}";
+            $throwable = $throwable->getPrevious();
+        } while ($throwable !== null);
+        Logger::getInstance()->log(implode(PHP_EOL, $messages), LogLevelEnum::ERROR, $category);
     }
 
     private function errorMapLogLevel(int $errorCode)

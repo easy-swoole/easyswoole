@@ -104,6 +104,12 @@ final class EasySwooleEvent implements Event
     {
         file_put_contents(EASYSWOOLE_TEMP_DIR . '/events', "mainServerCreate\n", FILE_APPEND);
         Bridge::getInstance()->register('fixture.main', static fn (array $arguments): BridgeReply => BridgeReply::success('mainServerCreate'));
+        foreach ([EventRegister::onBeforeShutdown, EventRegister::onShutdown,
+            EventRegister::onBeforeReload, EventRegister::onAfterReload] as $event) {
+            $register->add($event, static function () use ($event): void {
+                file_put_contents(EASYSWOOLE_TEMP_DIR . '/events', $event . "\n", FILE_APPEND);
+            });
+        }
         if (Config::getInstance()->getConf('TEST_REPLACE_EVENTS')) {
             $register->set(EventRegister::onManagerStart, static function (): void {
                 file_put_contents(EASYSWOOLE_TEMP_DIR . '/replaced-manager-start', 'yes');

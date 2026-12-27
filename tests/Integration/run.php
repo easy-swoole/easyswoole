@@ -42,6 +42,15 @@ final class RuntimeIntegration
         copy($framework . '/src/Resource/Http/Router._php', $this->root . '/App/HttpController/Router.php');
         copy($framework . '/src/Resource/easyswoole', $this->root . '/easyswoole.php');
         file_put_contents($this->root . '/bootstrap.php', '<?php $loader = require __DIR__ . "/vendor/autoload.php"; $loader->addPsr4("App\\\\", __DIR__ . "/App", true);');
+        if (!$this->daemon && !$this->raw && !$this->readOnly) {
+            // 仅模拟用户名映射缺失，真实服务仍以当前有效 UID 启动并接受管理查询。
+            file_put_contents($this->root . '/identity.php', <<<'PHP'
+                <?php
+                namespace EasySwoole\EasySwoole\Internal\Command\DefaultCommand;
+                function posix_getpwuid(int $uid): array|false { return false; }
+                PHP);
+            file_put_contents($this->root . '/bootstrap.php', "\nrequire __DIR__ . '/identity.php';", FILE_APPEND);
+        }
         file_put_contents($this->root . '/secret', 'PRIVATE FILE CONTENT');
         $config = [
             'SERVER_NAME' => 'RuntimeTest',
@@ -89,6 +98,17 @@ final class RuntimeIntegration
             $this->check(true, 'Task 和 Crontab Socket 位于同一个 TEMP_DIR');
             $this->check(!isset($rows['easyswoole.master']) && !isset($rows['easyswoole.manager']), 'master 和 manager 不进入框架进程登记');
             $this->wait(fn () => $this->http('/')[0] === 200, 'HTTP');
+            if (!$this->daemon && !$this->raw && !$this->readOnly) {
+                $uid = (string) posix_geteuid();
+                $this->check(preg_match('/user +: ' . preg_quote($uid, '/') . '(?:\s|$)/',
+                    file_get_contents($this->tempDir . '/service.log')) === 1, '无用户名映射仍启动，启动输出展示数字 UID');
+                $identity = $this->query('serverStatus');
+                $this->check($identity['code'] === 'ok' && $identity['data']['env']['user'] === $uid,
+                    'Bridge 状态使用运行侧数字 UID');
+                $status = $this->command(['server', 'status']);
+                $this->check($status['code'] === 0 && preg_match('/user +: ' . preg_quote($uid, '/') . '(?:\s|$)/', $status['output']) === 1,
+                    'server status 展示数字 UID');
+            }
             if ($this->raw) {
                 $this->check($this->http('/')[1] === 'raw request', '原始 request 接管不加载 Router');
                 $this->check(is_file($this->tempDir . '/replaced-manager-start'), 'mainServerCreate 可覆盖 ManagerStart 默认回调');
@@ -146,10 +166,14 @@ final class RuntimeIntegration
             $this->check($duplicate['code'] !== 0 && str_contains($duplicate['output'], 'already running'), '重复启动拒绝占用实例');
             $this->check($this->description()['runId'] === $description['runId'], '重复启动不覆盖运行描述');
             if (!$this->raw) { $this->exerciseRestart($description); }
+            $shutdowns = substr_count(file_get_contents($this->tempDir . '/events'), "beforeShutdown\n");
             $this->check($this->command(['server', 'stop'])['code'] === 0, '独立 CLI 停止服务');
             $this->wait(fn () => !is_file($this->descriptionPath()), 'master cleanup');
             $this->check(!is_file($this->descriptionPath()), 'master 退出清理运行描述');
             $events = file_get_contents($this->tempDir . '/events');
+            $this->check(substr_count($events, "beforeShutdown\n") === $shutdowns + 1
+                && strrpos($events, "beforeShutdown\n") < strrpos($events, "shutdown\n"),
+                '原生 beforeShutdown 在 shutdown 前执行，默认退出清理仍生效');
             $this->check(str_starts_with($events, "initialize\nmainServerCreate\nworkerStart:0\n"), '应用生命周期顺序保留');
             $success = true;
             echo ($this->readOnly ? '只读项目与外部 TEMP_DIR' : ($this->daemon ? '守护模式' : ($this->raw ? '原始 request' : '默认 HTTP'))) . "：{$this->assertions} 项验收通过\n";
@@ -218,8 +242,15 @@ final class RuntimeIntegration
         }, 'Bridge replacement');
         $this->check($this->description()['runId'] === $description['runId'], 'Bridge 重启不删除运行描述');
         $worker = $this->row($this->query('processInfo')['data'], 'easyswoole.worker.0');
+        $offset = strlen(file_get_contents($this->tempDir . '/events'));
         $this->check($this->command(['server', 'reload'])['code'] === 0, '原生 Worker reload');
         $this->wait(fn () => $this->row($this->query('processInfo')['data'], 'easyswoole.worker.0')['generation'] > $worker['generation'], 'native Worker replacement');
+        $this->wait(fn () => str_contains(substr(file_get_contents($this->tempDir . '/events'), $offset), "afterReload\n"), 'native reload events');
+        $reloadEvents = substr(file_get_contents($this->tempDir . '/events'), $offset);
+        $this->check(substr_count($reloadEvents, "beforeReload\n") === 1
+            && substr_count($reloadEvents, "afterReload\n") === 1
+            && strpos($reloadEvents, "beforeReload\n") < strpos($reloadEvents, "afterReload\n"),
+            '原生 beforeReload/afterReload 各执行一次且顺序不变');
         $this->check($this->description()['runId'] === $description['runId'], 'Worker 重启不删除运行描述');
     }
 

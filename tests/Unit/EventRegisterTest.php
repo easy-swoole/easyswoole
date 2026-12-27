@@ -27,11 +27,24 @@ final class EventRegisterTest extends TestCase
         self::assertSame([$callback], $register->get($event));
     }
 
+    public function testNativeLifecycleAndWebSocketEventNames(): void
+    {
+        self::assertSame([
+            'beforeShutdown', 'beforeReload', 'afterReload', 'disconnect', 'beforeHandshakeResponse',
+        ], [
+            EventRegister::onBeforeShutdown, EventRegister::onBeforeReload, EventRegister::onAfterReload,
+            EventRegister::onDisconnect, EventRegister::onBeforeHandshakeResponse,
+        ]);
+        self::assertFalse(defined(EventRegister::class . '::onTimer'));
+    }
+
     public function testUnknownEventsAreRejected(): void
     {
         $register = new EventRegister();
-        self::assertFalse($register->set('unknown', static fn () => null));
-        self::assertFalse($register->add('unknown', static fn () => null));
+        foreach (['unknown', 'timer'] as $event) {
+            self::assertFalse($register->set($event, static fn () => null));
+            self::assertFalse($register->add($event, static fn () => null));
+        }
         self::assertSame([], $register->all());
     }
 

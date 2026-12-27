@@ -9,15 +9,18 @@ use ReflectionClass;
 class EventRegister extends MultiContainer
 {
     const onStart = 'start';
+    const onBeforeShutdown = 'beforeShutdown';
     const onShutdown = 'shutdown';
     const onWorkerStart = 'workerStart';
     const onWorkerStop = 'workerStop';
     const onWorkerExit = 'workerExit';
-    const onTimer = 'timer';
+    const onBeforeReload = 'beforeReload';
+    const onAfterReload = 'afterReload';
     const onConnect = 'connect';
     const onReceive = 'receive';
     const onPacket = 'packet';
     const onClose = 'close';
+    const onDisconnect = 'disconnect';
     const onBufferFull = 'bufferFull';
     const onBufferEmpty = 'bufferEmpty';
     const onTask = 'task';
@@ -28,10 +31,11 @@ class EventRegister extends MultiContainer
     const onManagerStop = 'managerStop';
     const onRequest = 'request';
     const onHandShake = 'handShake';
+    const onBeforeHandshakeResponse = 'beforeHandshakeResponse';
     const onMessage = 'message';
     const onOpen = 'open';
 
-    public function __construct(array|null $allowKeys = null)
+    public function __construct()
     {
         $Ref = new ReflectionClass(self::class);
         $constants = $Ref->getConstants();

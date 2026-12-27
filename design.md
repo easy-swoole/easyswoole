@@ -48,6 +48,8 @@
 
 当前 Logger 的选择顺序为 DI 的 LOGGER_HANDLER、LOG.handler、DefaultLogger；随后设置日志级别、忽略分类和控制台输出。Logger::log() 通过级别、分类过滤后，在控制台和日志输出前依次通知 onLog() 中的监听器，参数为消息、日志级别和分类。每次日志通知一次，直接 console() 不通知；监听器返回值不拦截输出，异常直接传播。Trigger 使用 DI 或默认实现，PHP 错误与 shutdown 处理器也允许 DI 指定。默认 shutdown 读取最后一条 PHP 错误，并非只处理致命错误。这些行为与进程 Reporter 清理属于不同职责，重构时分别保留其配置入口。
 
+DefaultLogger::console() 直接复用 Command 的 Text::supportsColor(STDOUT)，只在支持颜色的终端上保留各级日志颜色；重定向、NO_COLOR 或 TERM=dumb 时输出纯文本，不依赖 ServerManager 或服务运行状态。日志正文格式与文件写入逻辑保持不变。
+
 DefaultLogger 在协程内显式调用 Coroutine\System::writeFile()，非协程使用 file_put_contents()，两条路径均使用 FILE_APPEND | LOCK_EX 并按 API 返回值报告成功或失败。协程路径不依赖 Runtime Hook，等待文件锁和写入时让出执行权；文件锁由操作系统随句柄关闭释放，不引入共享协程锁、日志队列或额外进程。
 
 当前原生 worker 的旧记录包含 PID、name、group、秒级启动时间；每秒更新内存与 lastHeartBeat。workerStop/workerExit 会删除记录并执行 Timer::clearAll 和 SwooleEvent::exit；managerStart 只命名，没有完整监控登记。4.x 在相同生命周期阶段接入新记录，Reporter 收尾只清理自己创建的 Timer，不把清空整个进程的 Timer 当作监控清理。
@@ -59,6 +61,8 @@ DefaultLogger 在协程内显式调用 Coroutine\System::writeFile()，非协程
 `EasySwooleEvent::initialize()` 和 `mainServerCreate(EventRegister $register)` 的名称、参数形式、触发阶段和顺序不变；EventRegister 类型统一归入 Runtime。现有 EventRegister 事件和用户回调参数保留，用户回调按注册顺序执行；不要求用户增加 configure、registerProcesses 或 workerReady 等新钩子。Task/Crontab 配置和 Job 注册仍写在既有事件中。
 
 框架默认回调在用户 mainServerCreate 前登记，与用户回调使用同一份 EventRegister。用户可在该事件或 createServer 后调用 set 替换整个事件列表，包括默认监控、清理和 HTTP 行为；add 则继续追加。主动接管后不额外补执行被替换的逻辑，不保留通用 before/after 配置或额外保护层。ServerManager 只负责绑定最终列表。
+
+EventRegister 的白名单继续由显式事件常量生成，补齐 beforeShutdown、beforeReload、afterReload、disconnect 和 beforeHandshakeResponse，删除 Swoole 已不支持的 onTimer；定时器使用独立 Timer API。构造器移除未使用的 allowKeys 参数。set/add、回调参数透传、顺序执行以及主/附属监听各自绑定的语义不变，ServerManager 和 Core 主流程无需调整，也不引入动态事件适配层。
 
 Core 继续协调 TCP、HTTP、WebSocket 及附属监听。可按实际长度把 HTTP 或进程装配拆成少量私有方法；默认 HTTP 请求直接在 onRequest 回调中按顺序处理，不为每个启动步骤引入新类。业务迁移重点是 HTTP Annotation 5.x 的控制器和声明写法，主框架内部职责调整不成为重新学习生命周期的理由。
 
@@ -168,7 +172,7 @@ $server->start();
 1. 启动器加载 autoload/bootstrap 并提供根目录；直接使用 Core 时沿用原有目录默认值。首次创建 Core 仍加载事件文件。
 2. `Core::initialize($mode)` 按既有顺序设置模式、`loadEnv()`、`sysDirectoryInit()`。
 3. 在父进程准备全局 Registry，再调用用户 `EasySwooleEvent::initialize()`，随后执行既有日志与错误处理初始化。业务可在该事件登记进程、配置 Task 和注册 Job。
-4. ServerCommand 的 start 设置 daemonize/user 并输出启动信息。未配置 user 时，使用 posix_geteuid() 和 posix_getpwuid() 查询当前有效用户名并明确写入配置，供启动输出和后续状态查询读取；显式配置优先，UID 无对应用户名时明确报错。程序化启动继续由调用方提供这些配置。
+4. ServerCommand 的 start 设置 daemonize/user 并输出启动信息。daemonize 仅在 Input::provided('d') 为 true 时写入，显式 false 同样覆盖配置；未传则保留原配置或缺省状态，restart 继续在自身流程中设置默认守护模式。未配置 user 时，使用 posix_geteuid() 和 posix_getpwuid() 查询当前有效用户名，有映射才写入配置，无映射时不写入，保留当前进程身份继续启动。启动和 Bridge 的 serverStatus 共用 Utility::generateEnv()，缺少用户名时在展示数据中使用当前有效 UID 的数字字符串，不把数字当作用户名写回配置；状态身份由运行侧读取，显式配置优先。程序化启动继续由调用方提供这些配置。
 5. `Core::createServer()` 内部先取得本实例的占用锁，再创建服务、登记默认回调、调用用户 `mainServerCreate()`，最后完成组件装配。用户在该事件仍可配置监听、回调、进程和 Job。
 6. 内部 `extraHandler()` 将 Task、Crontab 和 Bridge 登记到同一 Registry，最后调用一次 `attachToServer()`。本次 `runId` 在 fork 前准备，组件运行状态按各自既有生命周期建立。
 7. `Core::start()` 命名当前进程，交给 ServerManager 绑定既有主/附属监听事件并启动。在 master 的既有启动和退出阶段发布、清理运行描述，子进程重启不清理该描述；不新增用户生命周期方法。
@@ -233,6 +237,8 @@ Task 和 Crontab 的业务操作调用组件公开方法。操作目标、代次
 服务启动及状态查询的两列输出通过 Command 的 Text::width() 计算终端显示宽度，中文字段和路径保持对齐，纯英文布局保留原有输出。控制字符在展示位置清洗；Bridge 的原始 data 不承担颜色、对齐或交互。
 
 `process kill` 的 PID、group、name 沿用 OR 精确匹配，不能整理代码时改成 AND。`--watch` 不带值时使用 2 秒间隔，显式间隔必须大于零。`--force` 的 SIGKILL 不承诺业务排空；普通信号已发送也不代表重启完成。
+
+CommandRunner 的现有执行中间件先检查 Input::provided('mode') 且值为严格空字符串的情况，直接抛出 InputException('mode cannot be empty')，交由 Command 统一转为输入错误退出码 2；该判断早于 Core 初始化、Bridge 连接及延迟工厂构造。未传 mode 的默认行为不变；有值但缺少对应配置仍由 Config::loadMode() 报执行失败，退出码 1。帮助在组件内提前返回，继续跳过值校验，不新增校验类或修改 Command 组件。
 
 无参数显示命令列表，仅传组名显示 action 与选项帮助。各层 `--help` 继续检查未知选项，跳过必填和值校验，使用 Command 自身的帮助、拼写建议和颜色能力。JSON 输出沿用 Console 配置，当前未注册全局 `--json` 参数。主框架在统一 bin 入口识别独立的 `--no-interaction` 开关并从本次参数中移除，向 CommandRunner 传入 Console(allowInteraction: false)；未传开关时保持默认行为。入口遵守 `--` 字面参数边界，不修改选项值中的同名文本，不接受该开关的赋值形式。Command 组件、各组参数定义和解析流程保持不变，PHP 直接调用仍显式传入 Console 控制交互。选择、确认与安装使用既有无交互分支，已有文件保留；实时刷新沿用 Console::live() 的禁用检查，`--watch` 与该开关组合直接失败，不自动降级。
 
@@ -471,7 +477,7 @@ Dispatcher 复用 HTTP 4.x 的懒初始化：首次实际执行 dispatch() 时�
 
 Request、Response 构造或请求钩子读取失败时，入口只记录异常并返回，不执行请求及结束钩子，也不额外尝试原生 500。正常收尾不预检原生 `isWritable()`，以 `send()` 的实际返回或异常为准。
 
-默认 500 的正文使用通用错误消息，完整异常信息交给 `Trigger` 和日志。业务自定义参数错误、HTTP 状态码和 JSON 结构由控制器或项目异常处理器提供。
+默认 500 的正文使用通用错误消息，异常摘要交给 `Trigger` 和日志。DefaultTrigger::throwable() 直接沿 getPrevious() 从外层遍历到根因，每层记录类型、消息、文件和行号，后续层以 Previous 标记，不调用异常字符串转换或输出调用栈；整条链合并为一次 ERROR 日志，原有默认分类、自定义分类及日志监听器顺序不变。完整堆栈由项目自定义 Trigger 按需记录。业务自定义参数错误、HTTP 状态码和 JSON 结构由控制器或项目异常处理器提供。
 
 框架使用组件默认的异常向外传播行为，统一由请求入口的 HTTP_EXCEPTION_HANDLER 处理。处理器自身抛出时，记录原始异常和处理器异常，然后按响应状态准备通用 500；不再次调用同一个处理器。无需配置对象注入优先级或额外的请求异常标记。
 
@@ -586,7 +592,7 @@ PHP 类型统一通过顶部 use 导入，代码正文使用短类名，规则�
 | --- | --- | --- |
 | 命令初始化 | bootstrap 注册，解析与校验后默认初始化，延迟构造和执行；安装跳过，运行管理只读定位配置 | 重复初始化和同进程环境切换由调用者负责，restart 保留自身先停后初始化顺序 |
 | 路由与钩子 | Dispatcher 首次分发懒初始化；三个全局钩子在各 Worker 首次请求缓存 | 应用可自行在 WorkerStart 预初始化，运行中不动态替换钩子 |
-| 默认 500 正文 | 通用消息，调用栈写入日志 | 当前没有开发期详情开关；如需提供，另行明确方案 |
+| 默认 500 正文 | 通用消息，默认日志记录每层异常摘要和 previous 链，不含调用栈 | 当前没有开发期详情开关；如需提供，另行明确方案 |
 | 文档生成 | http check/build-doc，读取已初始化的 Dispatcher 配置，可注入原生 Document 工厂 | 安装不再复制文档脚本；自定义路由通过文档 pathMap 显式登记 |
 | PHAR | 保留双根目录服务运行，声明检查和文档在构建前完成 | 包内扫描路径明确失败，待组件支持后再开放，不自动解包 |
 
@@ -596,4 +602,4 @@ PHP 类型统一通过顶部 use 导入，代码正文使用短类名，规则�
 
 Bridge 通过启动前显式登记的动作表分发，内置动作与自定义动作共用注册入口，同名直接报错。终止 Bridge 自身时，先完整写出受理回复，再复核代次并发出信号，不用任意定时延迟猜测回复何时完成。master、manager 由 Swoole 管理，框架仅保留服务定位与 server stop/reload/restart。普通查询不等待组件就绪；Task 显式滚动重启仍按单 Worker 总预算等待退出与新实例接单。
 
-单元回归执行 `php vendor/bin/phpunit`。真实进程验收执行 `php tests/Integration/run.php`，测试临时项目内包含原生 Worker、自定义进程、两个 Task Worker 和 Crontab；CLI 在另一进程调用。脚本验证 HTTP 与声明文档、进程心跳、master/manager 不登记与进程操作范围、组件重启、Bridge 自身重启、实际 PID 路径、守护模式、原始 request 接管、mainServerCreate 事件覆盖及直接 ServerManager 启动，失败保留日志。最近一次完整回归在 PHP 8.4.27、Swoole 6.2.4、HTTP 4.0.2 上通过 327 个单元测试（1940 个断言）和 182 项真实进程验收，此前 Composer 清单与平台检查已通过。其中新增回归覆盖默认初始化与元数据覆盖优先级、延迟工厂的业务依赖、HTTP 实际扫描及文档生成、路由映射、真实 TTY 的无交互入口、restart 默认值及共享退出预算，以及只读项目使用外部 TEMP_DIR 完成启动、查询、组件管理、完整 restart 和 stop。PHP 8.2 与完整 PHAR 服务部署仍需在相应环境补充验收，不以当前机器的测试替代这些部署检查。
+单元回归执行 `php vendor/bin/phpunit`。真实进程验收执行 `php tests/Integration/run.php`，测试临时项目内包含原生 Worker、自定义进程、两个 Task Worker 和 Crontab；CLI 在另一进程调用。脚本验证 HTTP 与声明文档、进程心跳、master/manager 不登记与进程操作范围、组件重启、Bridge 自身重启、实际 PID 路径、守护模式、原始 request 接管、mainServerCreate 事件覆盖及直接 ServerManager 启动，失败保留日志。最近一次完整单元回归在 PHP 8.4.27、Swoole 6.2.4、HTTP 4.0.2 上通过 363 个测试（2098 个断言）；真实进程验收最近通过 191 项检查，此前 Composer 清单与平台检查已通过。其中新增回归覆盖默认初始化与元数据覆盖优先级、延迟工厂的业务依赖、HTTP 实际扫描及文档生成、路由映射、真实 TTY 的无交互入口、控制台日志的终端颜色及重定向和 NO_COLOR 行为、无用户名映射时继续启动并在启动和状态中展示数字 UID、start 守护参数覆盖与未传参数保留配置、空 mode 输入错误与配置缺失执行失败的语义区分、restart 默认值及共享退出预算，以及只读项目使用外部 TEMP_DIR 完成启动、查询、组件管理、完整 restart 和 stop。PHP 8.2 与完整 PHAR 服务部署仍需在相应环境补充验收，不以当前机器的测试替代这些部署检查。

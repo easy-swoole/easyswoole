@@ -14,6 +14,8 @@ use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use LogicException;
+use TypeError;
 
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
@@ -85,14 +87,38 @@ final class DefaultTriggerTest extends TestCase
     }
 
     #[DataProvider('throwableCategories')]
-    public function testThrowableIncludesLocationAndCategory(?string $category, string $expected): void
+    public function testThrowableSummaryIncludesTypeLocationAndCategoryWithoutTrace(?string $category, string $expected): void
     {
         $exception = new RuntimeException('failure');
         $handler = $this->createMock(LoggerInterface::class);
         $handler->expects(self::once())->method('log')->with(
-            "failure at file:{$exception->getFile()} line:{$exception->getLine()}", LogLevelEnum::ERROR, $expected
+            "RuntimeException: failure in {$exception->getFile()}:{$exception->getLine()}", LogLevelEnum::ERROR, $expected
         )->willReturn(true);
         $this->installLogger($handler);
         (new DefaultTrigger())->throwable($exception, $category);
+    }
+
+    public static function previousChains(): iterable
+    {
+        yield '一层 previous' => [false];
+        yield '多层 previous 包含 Error' => [true];
+    }
+
+    #[DataProvider('previousChains')]
+    public function testThrowableChainIsLoggedOnceWithOrderedSummariesAndNoTrace(bool $nested): void
+    {
+        $cause = new LogicException('连接 Redis 超时');
+        $previous = $nested ? new TypeError('数据转换失败', previous: $cause) : $cause;
+        $exception = new RuntimeException('请求处理失败', previous: $previous);
+        $expected = "RuntimeException: 请求处理失败 in {$exception->getFile()}:{$exception->getLine()}";
+        if ($nested) {
+            $expected .= PHP_EOL . "Previous TypeError: 数据转换失败 in {$previous->getFile()}:{$previous->getLine()}";
+        }
+        $expected .= PHP_EOL . "Previous LogicException: 连接 Redis 超时 in {$cause->getFile()}:{$cause->getLine()}";
+
+        $handler = $this->createMock(LoggerInterface::class);
+        $handler->expects(self::once())->method('log')->with($expected, LogLevelEnum::ERROR, 'custom')->willReturn(true);
+        $this->installLogger($handler);
+        (new DefaultTrigger())->throwable($exception, 'custom');
     }
 }

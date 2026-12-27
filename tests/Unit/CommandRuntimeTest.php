@@ -27,6 +27,38 @@ use stdClass;
 
 final class CommandRuntimeTest extends TestCase
 {
+    public static function emptyModeCommands(): iterable
+    {
+        yield '启动' => [['server', 'start']];
+        yield '状态' => [['server', 'status']];
+        yield '重启' => [['server', 'restart']];
+        yield '进程' => [['process', 'show']];
+        yield '任务' => [['task', 'show']];
+        yield '定时任务' => [['crontab', 'show']];
+        yield 'HTTP 检查' => [['http', 'check']];
+        yield 'HTTP 文档' => [['http', 'build-doc']];
+    }
+
+    #[DataProvider('emptyModeCommands')]
+    public function testExplicitEmptyModeFailsBeforeInitializationAndCommandCreation(array $arguments): void
+    {
+        $runner = new class extends CommandRunner {
+            protected function initializeRuntime(?string $mode): void
+            {
+                TestCase::fail('空模式不能初始化运行环境');
+            }
+        };
+        $definition = $runner->registry()->definition($arguments[0]);
+        $runner->registry()->replace($definition, static function (): CommandInterface {
+            self::fail('空模式不能构造或执行命令');
+        });
+        $result = $runner->dispatch([...$arguments, '--mode=']);
+        self::assertSame(2, $result->exitCode);
+        self::assertSame('mode cannot be empty', $result->message);
+        // 帮助请求沿用组件语义，检查未知选项但跳过参数值校验。
+        self::assertSame(0, $runner->dispatch([...$arguments, '--mode=', '--help'])->exitCode);
+    }
+
     public function testDefaultInitializationPrecedesLazyFactoryAndUsesParsedMode(): void
     {
         $database = new stdClass();
@@ -58,6 +90,9 @@ final class CommandRuntimeTest extends TestCase
         try {
             self::assertSame(0, $runner->dispatch(['business', '--help'])->exitCode);
             self::assertSame(2, $runner->dispatch(['business', '--id=bad'])->exitCode);
+            $emptyMode = $runner->dispatch(['business', '--mode=', '--id=12']);
+            self::assertSame(2, $emptyMode->exitCode);
+            self::assertSame('mode cannot be empty', $emptyMode->message);
             self::assertSame([], $runner->modes);
             self::assertSame(0, $created);
             $result = $runner->dispatch(['business', '--mode=produce', '--id=12']);

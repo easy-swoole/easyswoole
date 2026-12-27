@@ -5,6 +5,11 @@ declare(strict_types=1);
 namespace EasySwoole\EasySwoole\Test\Unit;
 
 use EasySwoole\Crontab\JobInterface;
+use EasySwoole\Command\Application;
+use EasySwoole\EasySwoole\Config as FrameworkConfig;
+use EasySwoole\EasySwoole\Core;
+use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerCommand;
+use EasySwoole\EasySwoole\Test\Support\RuntimeStub;
 use EasySwoole\EasySwoole\Ability\Bridge;
 use EasySwoole\EasySwoole\Ability\Crontab;
 use EasySwoole\EasySwoole\Runtime\BridgeReply;
@@ -29,6 +34,46 @@ final class BaseServiceTest extends FrameworkTestCase
         $bridge = new Bridge();
         $service->register($bridge);
         return $bridge->dispatch($action, $arguments);
+    }
+
+    public static function statusUsers(): iterable
+    {
+        yield '未配置用户名时展示运行侧 UID' => [null, '23456'];
+        yield '保留显式用户名' => ['configured-user', 'configured-user'];
+        yield '空用户名时展示运行侧 UID' => ['', '23456'];
+    }
+
+    #[DataProvider('statusUsers')]
+    public function testServerStatusDisplaysIdentityWithoutChangingConfiguration(?string $user, string $expectedUser): void
+    {
+        $functions = $this->fixture('status-identity.php', <<<'PHP'
+            <?php
+            namespace EasySwoole\EasySwoole\Internal\Command;
+            function posix_geteuid(): int {
+                return 23456;
+            }
+            PHP);
+        require $functions;
+        Core::getInstance();
+        define('EASYSWOOLE_LOG_DIR', $this->directory . '/log');
+        $settings = $user === null ? [] : ['user' => $user];
+        $config = FrameworkConfig::getInstance();
+        $config->load(['MAIN_SERVER' => ['SERVER_TYPE' => EASYSWOOLE_WEB_SERVER,
+            'LISTEN_ADDRESS' => '127.0.0.1', 'PORT' => 9501, 'SETTING' => $settings]]);
+        $server = $this->createMock(Server::class);
+        $server->expects(self::once())->method('stats')->willReturn(['worker_num' => 1]);
+        $service = new BaseService(new ProcessRegistry(), $server, new TaskManager(), new Crontab());
+        $reply = $this->dispatch($service, 'serverStatus');
+        self::assertTrue($reply->isSuccess());
+        self::assertSame($expectedUser, $reply->data['env']['user']);
+
+        $app = new Application();
+        $app->addCommand(new ServerCommand(new RuntimeStub([$reply])));
+        $result = $app->dispatch(['server', 'status']);
+        self::assertSame(0, $result->exitCode);
+        self::assertSame($expectedUser, $result->data['env']['user']);
+        self::assertMatchesRegularExpression('/user +: ' . preg_quote($expectedUser, '/') . '(?:\s|$)/', $result->message);
+        self::assertSame($settings, $config->getConf('MAIN_SERVER.SETTING'));
     }
 
     public function testCustomActionConflictingWithBuiltInFailsDuringAssembly(): void

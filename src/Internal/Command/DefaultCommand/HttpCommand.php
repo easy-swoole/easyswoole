@@ -46,7 +46,7 @@ class HttpCommand implements CommandInterface
         }
         AnnotationChecker::check($directory);
         if ($input->action() === 'check') {
-            return CommandResult::success('HTTP 注解检查通过：' . $directory, ['path' => $directory]);
+            return CommandResult::success('HTTP annotation check passed: ' . $directory, ['path' => $directory]);
         }
 
         // 项目可在 initialize 中登记原生 Document 工厂，配置文档信息或自定义路由映射。
@@ -58,8 +58,8 @@ class HttpCommand implements CommandInterface
             $target = RUNNING_ROOT . '/' . $target;
         }
         if (file_put_contents($target, $html) === false) {
-            throw new RuntimeException('无法写入接口文档：' . $target);
+            throw new RuntimeException('cannot write HTTP documentation: ' . $target);
         }
-        return CommandResult::success('接口文档已生成：' . $target, ['path' => $directory, 'output' => $target]);
+        return CommandResult::success('HTTP documentation generated: ' . $target, ['path' => $directory, 'output' => $target]);
     }
 }
