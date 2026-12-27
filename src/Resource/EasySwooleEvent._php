@@ -4,7 +4,11 @@
 namespace EasySwoole\EasySwoole;
 
 
+use App\HttpController\Index;
+use EasySwoole\Component\Container\Di;
 use EasySwoole\EasySwoole\AbstractInterface\Event;
+use EasySwoole\EasySwoole\Internal\Http\Dispatcher;
+use EasySwoole\HttpAnnotation\Document\Document;
 use EasySwoole\EasySwoole\Runtime\EventRegister;
 use Swoole\Coroutine;
 
@@ -14,6 +18,17 @@ class EasySwooleEvent implements Event
     {
         date_default_timezone_set('Asia/Shanghai');
         Coroutine::set(['hook_flags' => SWOOLE_HOOK_TCP]);
+
+        // 文档工厂按需执行；自定义路由需显式提供文档地址，不影响服务路由初始化。
+        Di::getInstance()->factory(Document::class, static function (): Document {
+            $config = Dispatcher::getInstance()->getConfig();
+            $document = new Document(
+                $config->getControllerDir() ?: EASYSWOOLE_ROOT . '/App/HttpController',
+                $config->getNamespacePrefix()
+            );
+            $document->getConfig()->setPathMap([Index::class => ['test' => '/hello/{who}']]);
+            return $document;
+        });
     }
 
     public static function mainServerCreate(EventRegister $register)

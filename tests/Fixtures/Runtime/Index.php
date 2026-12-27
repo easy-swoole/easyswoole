@@ -7,10 +7,11 @@ namespace App\HttpController;
 use EasySwoole\EasySwoole\Ability\TaskManager;
 use EasySwoole\EasySwoole\RuntimeTestTask;
 use EasySwoole\HttpAnnotation\AnnotationController;
-use EasySwoole\HttpAnnotation\Attributes\{Api, Param};
+use EasySwoole\HttpAnnotation\Attributes\{Api, ApiGroup, Param};
 use EasySwoole\HttpAnnotation\Enum\ParamFrom;
 use RuntimeException;
 
+#[ApiGroup(groupName: '运行验收接口')]
 final class Index extends AnnotationController
 {
     #[Api]

@@ -10,6 +10,7 @@ namespace EasySwoole\EasySwoole\Internal\Command;
 
 
 
+use EasySwoole\Command\Console\Text;
 use EasySwoole\EasySwoole\Config;
 use EasySwoole\EasySwoole\SysConst;
 
@@ -30,7 +31,7 @@ class Utility
 LOGO;
     }
 
-    static function generateEnv(Config $conf,string $runMode)
+    public static function generateEnv(Config $conf,string $runMode)
     {
         $serverType = $conf->getConf('MAIN_SERVER.SERVER_TYPE');
         $displayItem = [];
@@ -112,7 +113,10 @@ LOGO;
         }
         $items = [];
         $paths = [];
-        $keyWidth = $values ? max(array_map(static fn($key) => strlen((string) $key), array_keys($values))) : 28;
+        $keyWidth = $values ? max(array_map(
+            static fn ($key) => Text::width(preg_replace('/[\x00-\x1f\x7f]/', '?', (string) $key)),
+            array_keys($values)
+        )) : 28;
         foreach ($values as $key => $value) {
             if (!$environment && $key === 'start_time') {
                 $value = is_int($value) && $value > 0 ? date('Y-m-d H:i:s', $value) : '-';
@@ -126,7 +130,7 @@ LOGO;
             }
             $key = preg_replace('/[\x00-\x1f\x7f]/', '?', (string) $key);
             $value = preg_replace('/[\x00-\x1f\x7f]/', '?', (string) $value);
-            $item = str_pad($key, $keyWidth) . ' : ' . $value;
+            $item = $key . str_repeat(' ', $keyWidth - Text::width($key)) . ' : ' . $value;
             if ($environment && in_array($key, ['pid_file', 'log_file', 'temp dir', 'log dir'], true)) {
                 $paths[] = $item;
             } else {
@@ -135,9 +139,11 @@ LOGO;
         }
         if ($items) {
             $rows = array_chunk($items, 2);
-            $leftWidth = max(array_map(static fn(array $row) => strlen($row[0]), $rows)) + 4;
+            $leftWidth = max(array_map(static fn (array $row) => Text::width($row[0]), $rows)) + 4;
             foreach ($rows as $row) {
-                $lines[] = '  ' . (isset($row[1]) ? str_pad($row[0], $leftWidth) . $row[1] : $row[0]);
+                $lines[] = '  ' . (isset($row[1])
+                    ? $row[0] . str_repeat(' ', $leftWidth - Text::width($row[0])) . $row[1]
+                    : $row[0]);
             }
         }
         foreach ($paths as $path) {

@@ -30,7 +30,7 @@ class Config
         $this->conf = $config;
     }
 
-    function storageHandler(AbstractConfig|null $config = null):AbstractConfig
+    public function storageHandler(AbstractConfig|null $config = null):AbstractConfig
     {
         if($config){
             $this->conf = $config;

@@ -16,14 +16,14 @@
 - 延续现有命令管理、Task、Crontab、自定义进程，以及应用根目录与运行目录分离的部署能力。
 - Task 和 Crontab 通过 `attachRegistry()` 加入同一注册器，主框架以全局单例持有它，在 Server 启动前统一挂载。
 - Bridge 作为主框架内置的运行管理通道实现，使用 Process 的 Unix Socket 进程能力。Task、Crontab、Bridge 等管理能力属于内部入口，允许启动和重启期间暂时不可用或状态不完整，不要求持续可用和实时完整状态。
-- 对外命令名称和参数保持不变，项目入口改为直接 require Composer bin，内部启动逻辑随框架版本更新。
-- 命令按用途初始化；管理正在运行的服务通过固定位置的运行描述找到 Bridge，不重复执行完整应用初始化。
+- 保留既有命令名称和参数，新增 server restart、http check/build-doc，以及 stop/restart 的 --timeout；项目入口直接 require Composer bin，内部实现随框架版本更新。
+- 普通业务与 HTTP 工具命令默认在参数校验后初始化应用，bootstrap 仅注册定义和延迟工厂；安装及已有服务的管理命令显式跳过，restart 保持先停后初始化。
 - CLI 承担终端交互和多步骤编排，运行侧承担目标复核和实际操作，职责拆分以实际代码复杂度为依据。
 - 保留 Core 现有主流程方法及语义、应用生命周期、对外事件名称、参数形式和触发顺序。EventRegister 类型按目录组织统一归入 Runtime，事件文件引用相应类型；业务迁移重点放在 HTTP Annotation 5.x。
 - 默认事件与用户事件统一使用 `EasySwoole\EasySwoole\Runtime\EventRegister`。框架先注册默认回调，再调用 mainServerCreate；用户 set 可完整替换，add 按顺序追加，不设置不可覆盖的内部事件层。
 - 旧 Component Process API 不兼容。自定义进程使用新版 Process 组件和全局 ProcessRegistry，不增加旧类型适配、自动迁移或旧定义检测。
 
-内置命令、Bridge 和默认 HTTP 处理统一归入 `Internal`。应用通过公开入口 `EasySwoole\EasySwoole\Ability\CommandRunner` 注册组件命令，继续使用独立 Command 组件已有接口。
+内置命令、Bridge 进程与服务实现、默认 HTTP 处理归入 `Internal`；公开 `Ability\Bridge` 提供动作注册和客户端入口，`Runtime\BridgeClient` 与 `Runtime\BridgeReply` 直接复用原客户端和回复实现。应用通过公开入口 `EasySwoole\EasySwoole\Ability\CommandRunner` 注册组件命令，继续使用独立 Command 组件已有接口。
 
 ## Core 职责与重构范围
 
@@ -40,7 +40,7 @@
 
 继续支持 `Core::getInstance()->initialize($mode)->createServer()->start()`。`EasySwooleEvent::initialize()`、`mainServerCreate(EventRegister $register)` 使用 Runtime 中的 EventRegister，事件名称、参数形式和使用方式保持原有约定，不新增项目必须实现的生命周期钩子。Task、Crontab 的既有业务单例入口继续保留。
 
-主服务监听参数及 Swoole 运行配置应在 `Core::createServer()` 前通过配置文件或 `EasySwooleEvent::initialize()` 确定。`mainServerCreate()` 执行时主 Server 已按配置创建，不用于修改这些配置，包括重新写入对应配置项或通过主 Server 的 `set()` 覆盖设置。该阶段继续用于事件注册、附属监听、组件配置和进程登记；框架不为错误阶段修改主服务配置增加同步或回填逻辑。
+主服务监听参数及 Swoole 运行配置应在 `Core::createServer()` 前通过配置文件或 `EasySwooleEvent::initialize()` 确定。`mainServerCreate()` 执行时主 Server 已按配置创建，不用于修改这些配置，包括重新写入对应配置项或通过主 Server 的 `set()` 覆盖设置。该阶段继续用于事件注册、附属监听、组件配置和进程登记；框架不为错误阶段修改主服务配置增加同步或回填逻辑。需要由业务命令、HTTP 检查和文档构建复用的注册及 Dispatcher 配置放在 initialize 中；这些命令不执行 mainServerCreate 或 WorkerStart。
 
 ## 依赖约束
 
@@ -80,23 +80,35 @@ JSON 等主框架直接依赖的扩展在主清单声明。DOM、libxml、Simple
 
 项目 `easyswoole.php` 只通过 `require __DIR__ . '/vendor/bin/easyswoole.php';` 转入 Composer 代理，再进入框架包内的 `bin/easyswoole.php`。自动加载、目录常量、bootstrap 和命令执行统一由包内脚本处理，直接使用现有 CommandRunner，不增加启动类。普通项目的两个根目录相同，目录分离和 PHAR 部署可由启动器预先指定既有根目录常量。
 
-`bootstrap.php` 用于轻量注册和常量定义，可以注册自定义命令，因此帮助仍可能加载项目代码。帮助、安装和远程管理不触发完整应用初始化；服务启动和需要应用环境的命令按实际用途执行初始化。
+`bootstrap.php` 用于轻量注册和常量定义，注册命令定义与延迟工厂，因此帮助仍可能加载项目代码。默认执行顺序为：注册、解析与校验、确定 mode（默认 dev）、Core::initialize(mode)、延迟构造命令并 execute。CommandRunner 复用 runtime 元数据，按 action、command、默认 true 的优先级决定是否初始化，初始化放在 watch 循环外。安装及已有服务的运行管理命令在组定义中显式声明 false；server start 覆盖为 true，restart 保留停止和确认退出后自行初始化。帮助和非法输入不执行全局初始化；参数定义、校验和提前 new 出的命令对象不依赖本次初始化，数据库业务检查放 execute，需业务依赖的构造使用延迟工厂。不新增初始化接口、生命周期事件、Core 幂等状态或跨模式单例重建。
+
+`--no-interaction` 属于实际 CLI 调用策略，由统一 bin 入口识别后传入禁用交互的 Console，不下沉为 Command 组件全局选项。只识别 `--` 分隔符之前的独立开关；字面参数、业务选项值和其余输入校验保持原有行为。选择、确认、安装和实时刷新沿用已有 Console 与命令分支，不新增自动确认或刷新降级机制。
 
 运行描述固定放在 `RUNNING_ROOT/.easyswoole/{mode}.json`，记录 `runId`、实际 Socket 路径、master PID、实际 `pidFile` 和协议版本。同一运行目录、同一模式只允许一个活实例，服务创建时取得实例占用锁，避免重复实例覆盖描述和 Socket。
 
 运行描述由 master 在既有启动和退出阶段发布、清理，普通 Worker、Task、Crontab 或 Bridge 进程重启不删除它。描述原子更新，发布与清理另用短时文件锁互斥；清理时同时核对当前 master PID 和运行标识。描述用于定位，连接和响应用于确认服务状态。
 
-CLI 使用统一 RuntimeClient 查询或执行短请求。选择、确认、颜色、表格和 watch 刷新留在 CLI，Bridge 返回普通数据和逐项操作结果。启动期间允许暂时连接失败、拿不到状态或状态不完整，直接反馈当前结果，由使用者稍后查询；不增加统一就绪屏障、自动等待或恢复流程。发送后超时保留结果未知语义，不自动重试变更。Task 与 Crontab 重载按 ProcessRegistry 中的进程分组选择目标，统一发送 SIGTERM 或 SIGKILL，返回逐目标的信号发送结果。Bridge 不维护组件重启预留，不依据接单状态拒绝进程操作。Task 滚动重启继续由 CLI 编排，运行侧仅核对目标身份；等待目标退出和接单仍是现有 CLI 显式滚动操作的完成条件。
+CLI 使用统一 BridgeClient 查询或执行短请求。选择、确认、颜色、表格和 watch 刷新留在 CLI，Bridge 返回普通数据和逐项操作结果。启动期间允许暂时连接失败、拿不到状态或状态不完整，直接反馈当前结果，由使用者稍后查询；不增加统一就绪屏障、自动等待或恢复流程。发送后超时保留结果未知语义，不自动重试变更。Task 与 Crontab 重载按 ProcessRegistry 中的进程分组选择目标，统一发送 SIGTERM 或 SIGKILL，返回逐目标的信号发送结果。Bridge 不维护组件重启预留，不依据接单状态拒绝进程操作。Task 滚动重启继续由 CLI 编排，运行侧仅核对目标身份；等待目标退出和接单仍是现有 CLI 显式滚动操作的完成条件。
+
+Bridge 提供公开的 Ability\Bridge 单例，允许在原有 initialize 或 mainServerCreate 中按名称登记 callable；内置服务在原 extraHandler 阶段使用同一入口登记，名称冲突直接报错，不调整主流程和事件顺序。回调随 fork 进入 Bridge 进程，启动后不自动传播注册变更。客户端不要求本地注册目标动作，不加载业务服务；应用内默认读取 Core 当前模式，管理命令显式传入模式，独立程序直接指定项目根和模式。客户端固定目标、每次请求重新读取运行描述，不缓存 socket 或 runId，也不新增一份默认模式状态。
+
+协议实例标识 expectedRunId 与业务 arguments 分开，业务参数中的 runId 不影响实例核对。只有内置 processTerminate 动作在完整发送回复后执行延迟终止收尾，自定义动作的 data 不参与信号判断。回调异常转为失败回复，通信失败沿用现有异常和发送后结果未知语义，不增加重试、动态注册协议或就绪等待。
 
 服务启动以及 Bridge 故障后的本地控制保留独立入口。stop/reload 从运行描述读取实际 `pidFile`，复用现有本地控制实现，支持自定义 PID 路径；无需为读取它执行应用初始化。一次远程变更超时后不自动切换到本地信号重复执行。具体边界见设计文档。
 
+`server restart` 由 server 组直接编排，先停止旧服务并等待实例锁释放，再执行原有初始化与启动链。退出阶段共用 --timeout 指定的预算，默认 15 秒，失败时不继续启动；默认 dev 模式、守护运行，其他运行模式必须显式传入 --mode，--d=false 可选择前台，--force 复用既有强制停止语义。server stop 同样支持 --timeout，两个操作均要求正的有限秒数并支持小数；未指定仍为 15 秒。停止或退出等待失败后不继续启动，也不在运行描述或 PID 文件缺失时自动降级为 start。帮助与输入校验不初始化应用，主流程和对外事件保持原有顺序。
+
+启动未显式配置 MAIN_SERVER.SETTING.user 时，通过 posix_geteuid()/posix_getpwuid() 写入启动进程的有效系统用户，用于后续控制台展示；显式用户配置保留。中文状态列按终端显示宽度对齐，Bridge 继续返回未经终端格式化的业务数据。
+
 ### HTTP 入口与配置
 
-框架固定采用 `App\HttpController` 命名空间和项目 `App/HttpController` 目录，通过 Composer 自动加载控制器；解析深度沿用 HTTP 组件默认值 5。`DispatcherConfig` 仅作为内部接入组件的构造参数，不增加框架 DI 配置入口。框架复用 Dispatcher，每次请求各自创建 Request、Response 和控制器。
+HTTP_GLOBAL_ON_REQUEST、HTTP_GLOBAL_AFTER_REQUEST 和 HTTP_EXCEPTION_HANDLER 在启动阶段注册，运行期间不支持动态替换。默认请求回调在每个 Worker 首次请求时缓存三个 DI 值（包括 null），后续请求复用；请求响应对象和单次异常处理状态保持独立，主流程和对外事件不变。
 
-Router 使用 `App\HttpController\Router`，路由未匹配时允许按控制器路径解析。路由业务规则在既有 Router 初始化接口中设置，用户请求、结束和异常钩子继续保留。
+框架默认采用 `App\HttpController` 命名空间，通过 Composer 自动加载项目 `App/HttpController` 中的控制器；解析深度沿用 HTTP 组件默认值 5。需要定制时，在全局 initialize 中直接调整现有 Dispatcher 实例的原生 DispatcherConfig，HTTP 命令读取同一份配置，不增加 HTTP_DISPATCHER_CONFIG 等框架配置键或新的 DI 配置入口。框架复用 Dispatcher，每次请求各自创建 Request、Response 和控制器。
 
-只对最终采用框架默认 request 入口的服务装配并初始化 Dispatcher。用户显式接管原始 request 时保留既有行为，不额外加载未使用的 Router 或扫描控制器目录。Worker 内加载且未被父进程预加载的路由与控制器代码可随 Worker 重载更新，不新增动态配置生命周期。
+默认 Router 为 `App\HttpController\Router`，实际 Router 跟随 Dispatcher 的命名空间约定，路由未匹配时允许按控制器路径解析。路由业务规则在既有 Router 初始化接口中设置，用户请求、结束和异常钩子继续保留。
+
+框架默认 request 在实际分发请求时获取 Dispatcher，首次 dispatch() 由 HTTP 组件懒初始化 Router 和路由匹配器，并协调并发初始化。框架不在 WorkerStart 中预初始化或额外创建协程；需要提前初始化的应用，可自行注册 WorkerStart 回调并在有效协程中调用 initialize()。初始化异常进入现有 HTTP 异常及响应收尾流程。用户显式接管原始 request 时保留既有行为，不额外加载未使用的 Router 或扫描控制器目录。Worker 内加载且未被父进程预加载的路由与控制器代码可随 Worker 重载更新，不新增动态配置生命周期。
 
 ### 请求与异常
 
@@ -104,17 +116,19 @@ Router 使用 `App\HttpController\Router`，路由未匹配时允许按控制器
 
 控制器内部的前置方法、参数绑定、业务执行和 `afterAction` 由 HTTP 组件负责。框架的结束钩子与控制器的 `afterAction` 分别按各自边界执行。
 
-业务可以处理参数错误、请求方法错误和业务异常。未处理的业务异常由框架记录；响应仍可重置时准备通用 500，完整异常及调用栈交给日志。默认响应中的错误详情和调试展示策略见设计文档的待确认事项。
+业务可以处理参数错误、请求方法错误和业务异常。未处理的业务异常由框架记录；响应仍可重置时准备通用 500，完整异常及调用栈交给日志。当前默认正文固定为通用 Internal Server Error，不提供开发期详情开关。
 
 响应提交使用 HTTP 4.x 的 `send()`，默认异常响应通过 `reset()` 放弃尚未发送的旧正文、文件和全部业务响应头，再准备通用 500。逻辑结束、已开始分块、已提交或 detach 时不重置，按组件约定收尾。不预检原生可写性，提交失败按 `send()` 的实际返回或异常记录，不重试或补发。异常处理器再次抛出以及提交失败也必须有可验证的结果。
 
+默认日志在协程内显式使用 Coroutine\System::writeFile()，不依赖是否开启 Hook；非协程沿用原生文件写入，两条路径都用 FILE_APPEND | LOCK_EX 并返回真实写入结果。日志监听器的调用顺序与异常传播维持原有行为，不引入日志进程、队列或共享协程锁。
+
 ### 统一进程登记
 
-框架能力入口 CommandRunner、TaskManager、ProcessRegistry 和 Crontab 统一归入 `Ability` 目录。主框架新增全局入口 `EasySwoole\EasySwoole\Ability\ProcessRegistry::getInstance()`，在父进程、用户 initialize 前准备共享资源。应用继续在既有 initialize 或 mainServerCreate 阶段登记自定义进程，不引入新的注册阶段。Task、Crontab 和内置 Bridge 的进程均加入该实例，最后统一调用 `attachToServer()` 一次。
+框架能力入口 CommandRunner、Bridge、TaskManager、ProcessRegistry 和 Crontab 统一归入 `Ability` 目录。主框架新增全局入口 `EasySwoole\EasySwoole\Ability\ProcessRegistry::getInstance()`，在父进程、用户 initialize 前准备共享资源。应用继续在既有 initialize 或 mainServerCreate 阶段登记自定义进程，不引入新的注册阶段。Task、Crontab 和内置 Bridge 的进程均加入该实例，最后统一调用 `attachToServer()` 一次。
 
 Task 3.0.2 与 Crontab 2.0.2 已统一提供 `attachRegistry(ProcessRegistry $registry)`，该步骤创建并登记各自的进程。独立使用时，由应用创建并传入注册器，选择 Server 挂载或独立监管。全局单例由主框架提供。
 
-原生 worker 在启动回调中使用同一个注册器登记，并在当前进程上报心跳。master 和 manager 的运行管理交给 Swoole，不接入框架注册器、Reporter 或进程终止操作。master 的启动、退出回调仅维护服务运行描述，manager 的默认启动回调保留进程命名。进程列表与运行管理通道覆盖业务 Worker、Task、Crontab、Bridge 和自定义进程，按进程 ID、代次和 PID 核对操作目标；服务整体停止与重载仍使用 server stop/reload。
+原生 worker 在启动回调中使用同一个注册器登记，并在当前进程上报心跳。master 和 manager 的运行管理交给 Swoole，不接入框架注册器、Reporter 或进程终止操作。master 的启动、退出回调仅维护服务运行描述，manager 的默认启动回调保留进程命名。进程列表与运行管理通道覆盖业务 Worker、Task、Crontab、Bridge 和自定义进程，按进程 ID、代次和 PID 核对操作目标；服务整体停止与原生 Worker 重载使用 server stop/reload，完整重启使用 server restart。
 
 组件的业务状态继续由组件自身管理，Task 的接单状态和 Crontab 的调度状态分别通过公开接口读取。主框架负责注册顺序、单次挂载和原生进程的生命周期接入。
 
@@ -132,7 +146,9 @@ Crontab 通过组件公开接口暂停、恢复、修改规则和立即执行，
 
 ### 声明检查与文档生成
 
-主框架不内置 http 指令组。声明检查直接使用 HTTP Annotation 的 `AnnotationChecker::check()`，安装生成的独立脚本 `http-document.php` 在生成文档前调用该接口。声明检查和文档生成在打包前的源码项目中完成，不自动解包或增加第二套扫描器。
+主框架内置 `http check` 与 `http build-doc`。两个命令按普通业务命令先执行既有 Core::initialize(mode)，再读取框架 Dispatcher 实例的配置；不创建 Server，不触发 mainServerCreate，不初始化路由匹配器。控制器扫描目录使用 getControllerDir()，为空时采用 EASYSWOOLE_ROOT/App/HttpController，命名空间读取 getNamespacePrefix()。check 直接调用 AnnotationChecker::check()；build-doc 先检查，再使用 Document::scan2Html() 生成 HTML。mode 默认 dev，默认输出 RUNNING_ROOT/http-document.html；--output 可指定绝对路径或相对运行根目录的文件，必须非空，输出父目录由调用者准备。已有文件作为构建产物覆盖，源码声明或 HTML 生成失败时不写入产物。
+
+删除 http-document._php，安装不再生成项目执行脚本，已有项目脚本保持归用户维护。项目可在全局 initialize 中通过 DI 的原生 Document::class 工厂配置项目名称、Host 和自定义路径映射；默认不要求额外文档配置文件。安装模板的延迟工厂保留示例 /hello/{who} 映射，不在主框架解析 FastRoute 私有数据猜测 URL。包内源码扫描仍不受支持，在打包前执行检查和生成，包内路径明确失败，不自动解包或增加第二套扫描器。
 
 ## 组件职责
 
@@ -151,7 +167,7 @@ Crontab 通过组件公开接口暂停、恢复、修改规则和立即执行，
 
 ## 实施范围
 
-首轮工作覆盖 Core 逐函数职责及兼容边界、Composer 依赖和平台要求、稳定薄入口与按需初始化、固定运行描述、全局 ProcessRegistry、Task/Crontab 管理、内置 Bridge、运行命令适配、HTTP 分发接入、请求生命周期、安装资源、声明检查及对应验收。主流程方法和对外事件保持原有契约，只优化内部实现。命令层参考 3.8.1，按 server、process、task、crontab 分组；每组由一个实现 CommandInterface 的类集中声明操作并分发到组内方法，install 为独立命令。帮助、解析和校验继续由 Command 组件负责，空 action 显示本组帮助；不要求每个 action 单独建类，不为分发、筛选参数或文字标签另设无独立职责的类。
+首轮工作覆盖 Core 逐函数职责及兼容边界、Composer 依赖和平台要求、稳定薄入口与按需初始化、固定运行描述、全局 ProcessRegistry、Task/Crontab 管理、内置 Bridge、运行命令适配、HTTP 分发接入、请求生命周期、安装资源、声明检查及对应验收。主流程方法和对外事件保持原有契约，只优化内部实现。命令层参考 3.8.1，按 server、process、task、crontab、http 分组；每组由一个实现 CommandInterface 的类集中声明操作并在组内处理，install 为独立命令。帮助、解析和校验继续由 Command 组件负责，空 action 显示本组帮助；不要求每个 action 单独建类，不为分发、筛选参数或文字标签另设无独立职责的类。
 
 后续结构整理以这次接入中出现的实际重复或职责问题为依据。命令、Task、Crontab 等模块通过回归验证评估新运行环境的影响。
 
@@ -163,12 +179,15 @@ Crontab 通过组件公开接口暂停、恢复、修改规则和立即执行，
 | 新项目安装 | 薄入口与 HTTP 示例可运行，参数校验和文档生成可用，已有项目文件默认保留 |
 | 命令入口 | 项目入口与 Composer bin 行为一致，改变工作目录不改变显式根目录 |
 | Core 与事件 | 程序化启动链、initialize/mainServerCreate 及事件名称、参数形式和顺序保持一致，EventRegister 引用 Runtime 中的类型 |
-| 管理初始化 | 查询不触发应用 initialize，自定义命令帮助可通过轻量注册显示 |
+| 命令初始化 | 普通命令默认初始化，先于延迟工厂；action 覆盖组策略；管理和安装显式跳过，帮助和错误输入不初始化，watch 只初始化一次 |
+| HTTP 工具 | check/build-doc 使用初始化后的 Dispatcher 配置及原生 Document 工厂，不创建服务；扫描或生成失败保留已有产物 |
+| CLI 交互策略 | --no-interaction 在主框架入口生效，保留 -- 字面参数边界，安装保留旧文件，watch 组合沿用失败流程 |
 | 全局进程入口 | 用户在原有事件登记进程，Task/Crontab/Bridge 共用注册器并只挂载一次 |
 | Task 与 Crontab | 业务调用、Job 注册可继续使用，Worker 换代统计和调度状态保留符合组件实际能力 |
 | 内部管理可用性 | Task、Crontab、Bridge 启动或重启期间允许暂不可用和状态不完整，框架直接反馈当前结果 |
 | 运行描述 | 由 master 发布清理，子进程重启不删除；同一实例身份拒绝重复启动，旧实例不删除新描述 |
-| 本地控制 | Bridge 不可用时按记录的实际 pidFile 控制，自定义 PID 路径可用 |
+| 本地控制 | Bridge 不可用时读取实际 pidFile；stop/restart 支持 timeout 默认 15 秒，restart 等待旧实例退出后才初始化新服务，默认 dev/守护模式 |
+| Bridge 扩展 | 启动前登记动作，客户端无需本地注册；模式目标固定、描述逐次读取；业务 runId 与 expectedRunId 分离，自定义回复不触发信号收尾 |
 | Router 与控制器路径解析 | 明确验证成功路由、未命中、404、405 与路由参数，原始 request 接管不初始化默认 Dispatcher |
 | 配置更新 | 父进程配置经完整重启生效，不把 Worker reload 当作重新加载应用配置 |
 | 请求数据 | JSON、表单、查询参数和上传按声明交付 |
@@ -184,9 +203,13 @@ Crontab 通过组件公开接口暂停、恢复、修改规则和立即执行，
 ## 推进顺序
 
 1. 明确稳定入口、双根目录、运行描述位置，以及配置和异常处理选择。
-2. 完成薄入口和按需初始化，验证两类命令入口与安装文件归属。
+2. 完成薄入口、bootstrap 命令注入和默认初始化策略，验证初始化例外、两类入口及安装文件归属。
 3. 接入已核实的 Process、Task、Crontab 正式版本，完成全局注册器与原生进程心跳，沿用组件既有状态建立时机。
 4. 接入运行描述和内置 Bridge，替换运行查询与操作调用，验证独立 CLI 进程。
-5. 完成 HTTP 接入、安装资源与独立文档生成脚本，验证从空目录开始的使用流程。
+5. 完成 HTTP 接入、安装资源和 http check/build-doc；移除文档脚本模板，以默认和自定义 Dispatcher 配置验证从空目录开始的流程。
 6. 完成异常、并发、部署方式和真实进程联调验收。
 7. 根据验收结果准备 alpha、beta、RC 及正式版本，文档仓库同步维护 4.x 内容。
+
+## 当前实现与验证记录
+
+上述默认初始化、HTTP 指令组、脚本模板移除、restart/timeout、调用层无交互开关、Bridge 扩展、HTTP 钩子缓存及日志改进均已在本地 4.x 实现，具体代码职责见 design.md。Core 的公开启动链、全局事件参数与服务事件顺序保持不变。最近一次完整回归为 323 个单元测试、1795 个断言及 100 项真实进程验收；环境与验证范围见设计文档。

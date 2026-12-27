@@ -25,9 +25,10 @@ class CommandRunner extends Application
         $this->addProvider(new DefaultCommandProvider());
         $this->middleware(function (CommandDefinition $definition, Input $input, Console $console, callable $next): CommandResult {
             $action = $definition->actionDefinition($input->action());
-            if ($action?->meta('runtime') ?? $definition->meta('runtime')) {
+            // 普通命令默认初始化，组或 action 可显式跳过；帮助与校验已由组件先处理。
+            if ($action?->meta('runtime') ?? $definition->meta('runtime') ?? true) {
                 Utility::opCacheClear();
-                $this->initializeRuntime($input->option('mode'));
+                $this->initializeRuntime($input->option('mode') ?? 'dev');
             }
             if (!($action?->meta('watch') ?? $definition->meta('watch')) || !$input->provided('watch')) {
                 return $next();

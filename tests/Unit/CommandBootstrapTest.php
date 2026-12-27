@@ -4,15 +4,21 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Test\Unit;
 
+use EasySwoole\Command\Application;
+use EasySwoole\Command\Console\Console;
 use EasySwoole\Component\Container\Di;
 use EasySwoole\EasySwoole\Ability\CommandRunner;
 use EasySwoole\EasySwoole\Config;
 use EasySwoole\EasySwoole\Core;
 use EasySwoole\EasySwoole\EasySwooleEvent;
+use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerCommand;
+use EasySwoole\EasySwoole\Internal\Command\ServerControlService;
+use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 use EasySwoole\EasySwoole\SysConst;
 use EasySwoole\EasySwoole\Test\Support\FilesystemTestCase;
 use PHPUnit\Framework\Attributes\{DataProvider, PreserveGlobalState, RunTestsInSeparateProcesses};
 use ReflectionClass;
+use RuntimeException;
 
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
@@ -264,6 +270,106 @@ final class CommandBootstrapTest extends FilesystemTestCase
         self::assertDirectoryDoesNotExist(EASYSWOOLE_ROOT . '/Log');
         self::assertSame(RUNNING_ROOT . '/Temp/produce.pid', $config->getConf('MAIN_SERVER.SETTING.pid_file'));
         self::assertSame(RUNNING_ROOT . '/Log/produce.swoole.log', $config->getConf('MAIN_SERVER.SETTING.log_file'));
+    }
+
+    public static function startupUsers(): iterable
+    {
+        yield '默认使用有效用户' => [null, ['name' => 'runtime-user'], 'runtime-user'];
+        yield '保留显式配置' => ['configured-user', false, 'configured-user'];
+        yield '有效 UID 无对应用户' => [null, false, null];
+    }
+
+    #[DataProvider('startupUsers')]
+    public function testServerStartWritesEffectiveUserAndPreservesExplicitUser(
+        ?string $configuredUser, array|false $account, ?string $expectedUser
+    ): void {
+        $identity = (object)['uid' => 12345, 'account' => $account, 'calls' => []];
+        $GLOBALS['serverStartIdentity'] = $identity;
+        $functions = $this->fixture('identity.php', <<<'PHP'
+            <?php
+            namespace EasySwoole\EasySwoole\Internal\Command\DefaultCommand;
+            function posix_geteuid(): int {
+                $identity = $GLOBALS['serverStartIdentity'];
+                $identity->calls[] = ['geteuid'];
+                return $identity->uid;
+            }
+            function posix_getpwuid(int $uid): array|false {
+                $identity = $GLOBALS['serverStartIdentity'];
+                $identity->calls[] = ['getpwuid', $uid];
+                return $identity->account;
+            }
+            PHP);
+        require $functions;
+        $this->fixture('runtime/EasySwooleEvent.php', '<?php');
+        define('EASYSWOOLE_TEMP_DIR', RUNNING_ROOT . '/Temp');
+        define('EASYSWOOLE_LOG_DIR', RUNNING_ROOT . '/Log');
+        Core::getInstance();
+        $config = Config::getInstance();
+        $config->load(['MAIN_SERVER' => ['SERVER_TYPE' => EASYSWOOLE_WEB_SERVER,
+            'LISTEN_ADDRESS' => '127.0.0.1', 'PORT' => 9501, 'SETTING' => []]]);
+        if ($configuredUser !== null) {
+            $config->setConf('MAIN_SERVER.SETTING.user', $configuredUser);
+        }
+        $console = new class extends Console {
+            public array $messages = [];
+            public function line(string $text = '', bool $error = false): void
+            {
+                $this->messages[] = $text;
+                // 已取得启动输出；不在单元测试中实际创建和启动服务。
+                throw new RuntimeException('stop before creating server');
+            }
+        };
+        $app = new Application();
+        $app->addCommand(new ServerCommand());
+        try {
+            $result = $app->dispatch(['server', 'start'], $console);
+            self::assertSame(1, $result->exitCode);
+            self::assertSame($expectedUser, $config->getConf('MAIN_SERVER.SETTING.user'));
+            self::assertSame($configuredUser === null ? [['geteuid'], ['getpwuid', 12345]] : [], $identity->calls);
+            if ($expectedUser === null) {
+                self::assertSame('cannot resolve system user for effective UID 12345', $result->message);
+                self::assertSame([], $console->messages);
+            } else {
+                self::assertSame('stop before creating server', $result->message);
+                self::assertCount(1, $console->messages);
+                self::assertStringContainsString($expectedUser, $console->messages[0]);
+            }
+            self::assertDirectoryDoesNotExist(RUNNING_ROOT . '/.easyswoole');
+        } finally {
+            unset($GLOBALS['serverStartIdentity']);
+        }
+    }
+
+    public function testReloadReceiptStatesNativeWorkerScopeAndRetainsSigusr1(): void
+    {
+        $pid = getmypid();
+        $pidFile = $this->fixture('runtime/custom.pid', (string) $pid);
+        $instance = new RuntimeInstance(RUNNING_ROOT, 'produce');
+        $instance->acquire();
+        $instance->publish(['masterPid' => $pid, 'pidFile' => $pidFile, 'socketPath' => '/tmp/unused.sock']);
+        $server = new class extends ServerControlService {
+            public array $signals = [];
+            protected function signal(int $pid, int $signal): bool
+            {
+                $this->signals[] = [$pid, $signal];
+                return true;
+            }
+        };
+        $app = new Application();
+        $app->addCommand(new ServerCommand(server: $server));
+        try {
+            $result = $app->dispatch(['server', 'reload', '--mode=produce']);
+            self::assertSame(0, $result->exitCode);
+            self::assertStringContainsString('reload signal sent to master PID ' . $pid, $result->message);
+            self::assertStringContainsString('for native Swoole Workers only at ', $result->message);
+            self::assertSame([[$pid, 0], [$pid, SIGUSR1]], $server->signals);
+            self::assertFileExists($pidFile);
+            self::assertNull($result->data);
+            self::assertFalse(class_exists(Core::class, false));
+        } finally {
+            $instance->cleanup();
+            $instance->release();
+        }
     }
 
     public function testMissingEventReturnsExecutionFailure(): void

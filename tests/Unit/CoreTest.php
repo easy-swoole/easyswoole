@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Test\Unit;
 
+use App\HttpController\Router;
+use Composer\Autoload\ClassLoader;
 use EasySwoole\Component\Container\Di;
 use EasySwoole\EasySwoole\Ability\ProcessRegistry;
 use EasySwoole\EasySwoole\AbstractInterface\Log\TriggerInterface;
@@ -11,11 +13,13 @@ use EasySwoole\EasySwoole\Config;
 use EasySwoole\EasySwoole\Core;
 use EasySwoole\EasySwoole\EasySwooleEvent;
 use EasySwoole\EasySwoole\Internal\Http\Dispatcher;
-use EasySwoole\EasySwoole\Internal\Command\RuntimeClient;
+use EasySwoole\EasySwoole\Runtime\BridgeClient;
+use EasySwoole\EasySwoole\Runtime\EventRegister;
 use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 use EasySwoole\EasySwoole\ServerManager;
 use EasySwoole\EasySwoole\SysConst;
 use EasySwoole\EasySwoole\Trigger;
+use EasySwoole\Http\Request;
 use EasySwoole\Http\Response;
 use EasySwoole\EasySwoole\Test\Support\FrameworkTestCase;
 use EasySwoole\Process\ProcessRegistry as ComponentProcessRegistry;
@@ -49,6 +53,193 @@ final class CoreTest extends FrameworkTestCase
             $register->get('workerStart')[0], $register->get('workerStop')[0],
             $register->get('workerExit')[0], $register->get('request')[0] ?? null,
         ];
+    }
+
+    public static function dispatcherInitializationModes(): iterable
+    {
+        yield '首个请求初始化' => [false, false];
+        yield '应用在 WorkerStart 主动初始化' => [true, false];
+        yield '初始化错误走 HTTP 异常流程' => [false, true];
+    }
+
+    #[DataProvider('dispatcherInitializationModes')]
+    public function testDispatcherUsesLazyInitializationOrApplicationWorkerStart(bool $prewarm, bool $fails): void
+    {
+        mkdir(EASYSWOOLE_ROOT . '/App/HttpController', 0700, true);
+        $route = $fails ? "throw new RuntimeException('route initialization failed');"
+            : "\$routes->get('/lazy', '/index/probe');";
+        $router = <<<'PHP'
+            <?php
+            namespace App\HttpController;
+            use EasySwoole\Http\AbstractInterface\RouterInterface;
+            use EasySwoole\Http\DispatcherConfig;
+            use FastRoute\RouteCollector;
+            use RuntimeException;
+            class Router implements RouterInterface {
+                public static int $initializations = 0;
+                public static function initialize(RouteCollector $routes, DispatcherConfig $config): void {
+                    ++self::$initializations;
+                    INITIALIZE_ROUTE
+                }
+            }
+            PHP;
+        $this->fixture('app/App/HttpController/Router.php', str_replace('INITIALIZE_ROUTE', $route, $router));
+        $this->fixture('app/App/HttpController/Index.php', <<<'PHP'
+            <?php
+            namespace App\HttpController;
+            use EasySwoole\Http\AbstractInterface\Controller;
+            class Index extends Controller {
+                public function probe(): void {
+                    $this->response()->write('route ready');
+                }
+            }
+            PHP);
+        $loader = new ClassLoader();
+        $loader->setPsr4('App\\', EASYSWOOLE_ROOT . '/App');
+        $loader->register(true);
+        try {
+            [, $stop, , $callback] = $this->prepareWorkerCallbacks(true);
+            $register = ServerManager::getInstance()->getEventRegister();
+            self::assertCount(1, $register->get(EventRegister::onWorkerStart));
+            self::assertFalse(class_exists(Dispatcher::class, false));
+            self::assertFalse(class_exists(Router::class, false));
+            if ($prewarm) {
+                $register->add(EventRegister::onWorkerStart, static function (): void {
+                    Dispatcher::getInstance()->initialize();
+                });
+            }
+            $after = 0;
+            Di::getInstance()->set(SysConst::HTTP_GLOBAL_AFTER_REQUEST,
+                static function () use (&$after): void { ++$after; });
+            $trigger = $this->createMock(TriggerInterface::class);
+            $trigger->expects($fails ? self::once() : self::never())->method('throwable')
+                ->with(self::isInstanceOf(RuntimeException::class));
+            Trigger::getInstance($trigger);
+            (new BridgeClient(sys_get_temp_dir(), 'dev'))->run(function () use ($prewarm, $fails, $register, $callback, $stop, &$after): void {
+                try {
+                    foreach ($register->get(EventRegister::onWorkerStart) as $start) {
+                        $start(ServerManager::getInstance()->getSwooleServer(), 0);
+                    }
+                    self::assertSame($prewarm, class_exists(Dispatcher::class, false));
+                    self::assertSame($prewarm, class_exists(Router::class, false));
+                    if ($prewarm) {
+                        self::assertSame(1, Router::$initializations);
+                    }
+                    $requests = $fails ? 1 : 2;
+                    for ($i = 0; $i < $requests; ++$i) {
+                        $nativeRequest = SwooleRequest::create();
+                        $nativeRequest->parse("GET /lazy HTTP/1.1\r\nHost: localhost\r\n\r\n");
+                        $nativeResponse = $this->createMock(SwooleResponse::class);
+                        $nativeResponse->method('header')->willReturn(true);
+                        $nativeResponse->expects(self::once())->method('status')->with($fails ? 500 : 200)->willReturn(true);
+                        $nativeResponse->expects(self::once())->method('end')
+                            ->with($fails ? 'Internal Server Error' : 'route ready')->willReturn(true);
+                        $callback($nativeRequest, $nativeResponse);
+                    }
+                    self::assertSame(1, Router::$initializations);
+                    self::assertSame($requests, $after);
+                } finally {
+                    $stop();
+                }
+            });
+        } finally {
+            $loader->unregister();
+        }
+    }
+
+    public function testHttpHooksAreResolvedOnceAndIgnoreRuntimeReplacements(): void
+    {
+        [, , , $callback] = $this->prepareWorkerCallbacks(true);
+        $di = Di::getInstance();
+        $reads = [];
+        $requests = $responses = [];
+        $after = $exceptions = $replacementCalls = 0;
+        $handlers = [
+            SysConst::HTTP_GLOBAL_ON_REQUEST => static function (Request $request, Response $response) use (&$requests, &$responses): void {
+                $requests[] = $request;
+                $responses[] = $response;
+                throw new RuntimeException('request failed');
+            },
+            SysConst::HTTP_GLOBAL_AFTER_REQUEST => static function () use (&$after): void { ++$after; },
+            SysConst::HTTP_EXCEPTION_HANDLER => static function (Throwable $error, Request $request, Response $response) use (&$exceptions): void {
+                ++$exceptions;
+                $response->withStatus(409)->write('cached handler');
+            },
+        ];
+        foreach ($handlers as $key => $handler) {
+            $reads[$key] = 0;
+            $di->factory($key, static function () use (&$reads, $key, $handler): callable {
+                ++$reads[$key];
+                return $handler;
+            });
+        }
+        $trigger = $this->createMock(TriggerInterface::class);
+        $trigger->expects(self::never())->method('throwable');
+        Trigger::getInstance($trigger);
+
+        for ($i = 0; $i < 3; ++$i) {
+            if ($i === 2) {
+                foreach (array_keys($handlers) as $key) {
+                    $di->set($key, static function () use (&$replacementCalls): bool {
+                        ++$replacementCalls;
+                        return false;
+                    });
+                }
+            }
+            $nativeRequest = SwooleRequest::create();
+            $nativeRequest->parse("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            $nativeResponse = $this->createMock(SwooleResponse::class);
+            $nativeResponse->method('header')->willReturn(true);
+            $nativeResponse->expects(self::once())->method('status')->with(409)->willReturn(true);
+            $nativeResponse->expects(self::once())->method('end')->with('cached handler')->willReturn(true);
+            $callback($nativeRequest, $nativeResponse);
+        }
+        self::assertSame(array_fill_keys(array_keys($handlers), 1), $reads);
+        self::assertSame(3, $after);
+        self::assertSame(3, $exceptions);
+        self::assertSame(0, $replacementCalls);
+        self::assertNotSame($requests[0], $requests[1]);
+        self::assertNotSame($responses[0], $responses[1]);
+    }
+
+    public function testAbsentHttpHooksAreAlsoCached(): void
+    {
+        [, , , $callback] = $this->prepareWorkerCallbacks(true);
+        // 使用真实分发流程，确认三个钩子均未注册时仍只读取一次。
+        require $this->fixture('runtime/HookCacheIndex.php', <<<'PHP'
+            <?php
+            namespace App\HttpController;
+            use EasySwoole\Http\AbstractInterface\Controller;
+            class Index extends Controller {
+                public function index(): void { $this->response()->write('default dispatch'); }
+            }
+            PHP);
+        $reads = array_fill_keys([
+            SysConst::HTTP_GLOBAL_ON_REQUEST,
+            SysConst::HTTP_GLOBAL_AFTER_REQUEST,
+            SysConst::HTTP_EXCEPTION_HANDLER,
+        ], 0);
+        Di::getInstance()->setOnKeyMiss(static function ($key) use (&$reads): mixed {
+            if (array_key_exists($key, $reads)) {
+                ++$reads[$key];
+            }
+            return null;
+        });
+        $trigger = $this->createMock(TriggerInterface::class);
+        $trigger->expects(self::never())->method('throwable');
+        Trigger::getInstance($trigger);
+        (new BridgeClient(sys_get_temp_dir(), 'dev'))->run(function () use ($callback): void {
+            for ($i = 0; $i < 2; ++$i) {
+                $nativeRequest = SwooleRequest::create();
+                $nativeRequest->parse("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+                $nativeResponse = $this->createMock(SwooleResponse::class);
+                $nativeResponse->method('header')->willReturn(true);
+                $nativeResponse->expects(self::once())->method('status')->with(200)->willReturn(true);
+                $nativeResponse->expects(self::once())->method('end')->with('default dispatch')->willReturn(true);
+                $callback($nativeRequest, $nativeResponse);
+            }
+        });
+        self::assertSame(array_fill_keys(array_keys($reads), 1), $reads);
     }
 
     public function testRequestConstructionFailureIsLoggedWithoutSendingOrCallingHooks(): void
@@ -237,7 +428,7 @@ final class CoreTest extends FrameworkTestCase
     public function testWorkerSamplingResetsPeakAndOnlyClearsItsOwnTimer(): void
     {
         [$start, $stop, $exit] = $this->prepareWorkerCallbacks();
-        (new RuntimeClient())->run(static function () use ($start, $stop, $exit): void {
+        (new BridgeClient(sys_get_temp_dir(), 'dev'))->run(static function () use ($start, $stop, $exit): void {
             $otherTimer = Timer::tick(1000, static function (): void {});
             $before = iterator_to_array(Timer::list());
             $buffer = str_repeat('x', 32 * 1024 * 1024);
@@ -261,7 +452,7 @@ final class CoreTest extends FrameworkTestCase
     public function testClosedReporterStopsSamplingTimerOnNextTick(): void
     {
         [$start, $stop] = $this->prepareWorkerCallbacks();
-        (new RuntimeClient())->run(static function () use ($start, $stop): void {
+        (new BridgeClient(sys_get_temp_dir(), 'dev'))->run(static function () use ($start, $stop): void {
             $before = iterator_to_array(Timer::list());
             try {
                 $start(ServerManager::getInstance()->getSwooleServer(), 0);

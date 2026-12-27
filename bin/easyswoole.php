@@ -1,6 +1,7 @@
 <?php
 
 use Composer\Autoload\ClassLoader;
+use EasySwoole\Command\Console\Console;
 use EasySwoole\EasySwoole\Ability\CommandRunner;
 
 $pharFile = extension_loaded('phar') ? Phar::running(false) : '';
@@ -41,4 +42,19 @@ foreach (array_unique([EASYSWOOLE_ROOT, RUNNING_ROOT]) as $root) {
     }
 }
 
-exit(CommandRunner::getInstance()->run(array_slice($argv, 1)));
+// 入口负责本次 CLI 的交互策略，Command 组件仍接收普通参数和 Console。
+$arguments = [];
+$allowInteraction = true;
+$literal = false;
+foreach (array_slice($argv, 1) as $argument) {
+    if (!$literal && $argument === '--no-interaction') {
+        $allowInteraction = false;
+        continue;
+    }
+    if ($argument === '--') {
+        $literal = true;
+    }
+    $arguments[] = $argument;
+}
+
+exit(CommandRunner::getInstance()->run($arguments, new Console(allowInteraction: $allowInteraction)));

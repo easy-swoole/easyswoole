@@ -29,7 +29,7 @@ class ServerControlService
                 return $pid;
             }
             if ($this->now() >= $deadline) {
-                throw new RuntimeException("stop server fail for pid:{$pid}, try [php easyswoole.php server stop -force] again");
+                throw new RuntimeException("stop server fail for pid:{$pid}, try [php easyswoole.php server stop --force] again");
             }
             $this->pause();
         } while (true);

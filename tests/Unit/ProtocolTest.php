@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace EasySwoole\EasySwoole\Test\Unit;
 
 use EasySwoole\EasySwoole\Internal\Bridge\Protocol;
-use EasySwoole\EasySwoole\Internal\Command\RuntimeClient;
+use EasySwoole\EasySwoole\Runtime\BridgeClient;
 use EasySwoole\EasySwoole\Internal\Deadline;
 use LengthException;
 use PHPUnit\Framework\TestCase;
@@ -17,7 +17,7 @@ final class ProtocolTest extends TestCase
 {
     public function testExpiredBudgetDoesNotReadQueuedHeader(): void
     {
-        (new RuntimeClient())->run(function (): void {
+        (new BridgeClient(sys_get_temp_dir(), 'dev'))->run(function (): void {
             $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);
             $socket = Socket::import($pair[0]);
             $header = pack('N', 2);
@@ -36,7 +36,7 @@ final class ProtocolTest extends TestCase
 
     public function testSplitHeaderAndBodyAreReadAsOneFrame(): void
     {
-        (new RuntimeClient())->run(function (): void {
+        (new BridgeClient(sys_get_temp_dir(), 'dev'))->run(function (): void {
             $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);
             $socket = Socket::import($pair[0]);
             $json = json_encode(['value' => '中文'], JSON_THROW_ON_ERROR);
@@ -53,7 +53,7 @@ final class ProtocolTest extends TestCase
 
     public function testOversizedLengthIsRejectedBeforeReadingBody(): void
     {
-        (new RuntimeClient())->run(function (): void {
+        (new BridgeClient(sys_get_temp_dir(), 'dev'))->run(function (): void {
             $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);
             $socket = Socket::import($pair[0]);
             fwrite($pair[1], pack('N', Protocol::MAX_BYTES + 1));

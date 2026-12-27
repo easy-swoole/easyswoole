@@ -13,23 +13,26 @@ use EasySwoole\Command\Input\Input;
 use EasySwoole\Command\Result\CommandResult;
 use EasySwoole\EasySwoole\Config;
 use EasySwoole\EasySwoole\Core;
-use EasySwoole\EasySwoole\Internal\Command\RuntimeClient;
+use EasySwoole\EasySwoole\Ability\Bridge;
+use EasySwoole\EasySwoole\Runtime\BridgeClient;
 use EasySwoole\EasySwoole\Internal\Command\ServerControlService;
 use EasySwoole\EasySwoole\Internal\Command\Utility;
+use EasySwoole\EasySwoole\Internal\Deadline;
 use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
+use RuntimeException;
 use UnexpectedValueException;
 
 /** 服务组命令集中声明操作，帮助和参数校验交给 Command 组件。 */
 class ServerCommand implements CommandInterface
 {
     public function __construct(
-        private ?RuntimeClient $runtime = null,
+        private ?BridgeClient $runtime = null,
         private ?ServerControlService $server = null,
     ) {}
 
     public static function createDefinition(): CommandDefinition
     {
-        $definition = CommandDefinition::create('server')->description('EasySwoole server manager');
+        $definition = CommandDefinition::create('server')->description('EasySwoole server manager')->metadata('runtime', false);
         $definition->action(
             ActionDefinition::create('start')
                 ->description('start EasySwoole server')
@@ -42,10 +45,21 @@ class ServerCommand implements CommandInterface
                 ->description('stop EasySwoole server')
                 ->option(Option::string('mode', 'run mode, such as --mode=dev'))
                 ->option(Option::flag('force', 'stop with SIGKILL'))
+                ->option(Option::number('timeout', 'maximum wait for old server exit in seconds', default: 15)
+                    ->validate(static fn ($value) => $value > 0 ? true : 'timeout must be positive'))
+        );
+        $definition->action(
+            ActionDefinition::create('restart')
+                ->description('stop EasySwoole server and start again; daemonize by default')
+                ->option(Option::string('mode', 'run mode, such as --mode=produce', default: 'dev'))
+                ->option(Option::flag('d', 'start with daemonize mode; use --d=false for foreground', default: true))
+                ->option(Option::flag('force', 'stop the old server with SIGKILL'))
+                ->option(Option::number('timeout', 'maximum wait for old server exit in seconds', default: 15)
+                    ->validate(static fn ($value) => $value > 0 ? true : 'timeout must be positive'))
         );
         $definition->action(
             ActionDefinition::create('reload')
-                ->description('reload EasySwoole server')
+                ->description('reload native Swoole Workers only')
                 ->option(Option::string('mode', 'run mode, such as --mode=dev'))
         );
         $definition->action(
@@ -68,6 +82,7 @@ class ServerCommand implements CommandInterface
         return match ($input->action()) {
             'start' => $this->start($input, $console),
             'stop' => $this->stop($input),
+            'restart' => $this->restart($input, $console),
             'reload' => $this->reload($input),
             'status' => $this->status($input),
         };
@@ -83,7 +98,13 @@ class ServerCommand implements CommandInterface
             $conf->setConf("MAIN_SERVER.SETTING.daemonize", $daemonize);
         }
         if (empty($conf->getConf('MAIN_SERVER.SETTING.user'))) {
-            $conf->setConf('MAIN_SERVER.SETTING.user', get_current_user());
+            // 使用启动进程的有效身份，供启动输出和后续状态查询读取。
+            $uid = posix_geteuid();
+            $user = posix_getpwuid($uid);
+            if ($user === false) {
+                throw new RuntimeException("cannot resolve system user for effective UID {$uid}");
+            }
+            $conf->setConf('MAIN_SERVER.SETTING.user', $user['name']);
         }
         $displayItem = Utility::generateEnv(Config::getInstance(), Core::getInstance()->runMode());
         $msg = Utility::easySwooleLog() . "\nEnvironment\n";
@@ -98,8 +119,27 @@ class ServerCommand implements CommandInterface
         $this->server ??= new ServerControlService();
         $description = (new RuntimeInstance(RUNNING_ROOT, $input->option('mode') ?? 'dev'))->read();
         $pidFile = $description['pidFile'];
-        $pid = $this->server->stop($pidFile, $input->option('force'));
+        $pid = $this->server->stop($pidFile, $input->option('force'), $input->option('timeout'));
         return CommandResult::success("server stop for pid {$pid} at " . date('Y-m-d H:i:s'));
+    }
+
+    private function restart(Input $input, Console $console): CommandResult
+    {
+        $instance = new RuntimeInstance(RUNNING_ROOT, $input->option('mode'));
+        $description = $instance->read();
+        $this->server ??= new ServerControlService();
+        // 先停止，再等待全部继承实例锁的进程退出，共用一次时间预算。
+        $deadline = Deadline::after($input->option('timeout'));
+        $pid = $this->server->stop($description['pidFile'], $input->option('force'), $deadline->remaining());
+        $instance->acquire($deadline->remaining());
+        $instance->release();
+        $console->line("server stopped for pid {$pid}; restarting");
+
+        // 新服务只在旧实例完全退出后初始化，沿用原有启动链和事件。
+        Utility::opCacheClear();
+        Core::getInstance()->initialize($instance->mode);
+        Config::getInstance()->setConf('MAIN_SERVER.SETTING.daemonize', $input->option('d'));
+        return $this->start($input, $console);
     }
 
     private function reload(Input $input): CommandResult
@@ -108,14 +148,13 @@ class ServerCommand implements CommandInterface
         $description = (new RuntimeInstance(RUNNING_ROOT, $input->option('mode') ?? 'dev'))->read();
         $pidFile = $description['pidFile'];
         $pid = $this->server->reload($pidFile);
-        return CommandResult::success("send server reload command to pid:{$pid} at " . date('Y-m-d H:i:s'));
+        return CommandResult::success("reload signal sent to master PID {$pid} for native Swoole Workers only at " . date('Y-m-d H:i:s'));
     }
 
     private function status(Input $input): CommandResult
     {
-        $this->runtime ??= new RuntimeClient();
-        $this->runtime->setMode($input->option('mode') ?? 'dev');
-        $reply = $this->runtime->call('serverStatus');
+        $runtime = $this->runtime ?? Bridge::getInstance()->client($input->option('mode') ?? 'dev');
+        $reply = $runtime->call('serverStatus');
         if (!$reply->isSuccess()) {
             return CommandResult::failure($reply->message ?? 'cannot query server status');
         }

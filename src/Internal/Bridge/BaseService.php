@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace EasySwoole\EasySwoole\Internal\Bridge;
 
 use EasySwoole\Crontab\Protocol\Response;
+use EasySwoole\EasySwoole\Ability\Bridge;
 use EasySwoole\EasySwoole\Ability\Crontab;
 use EasySwoole\EasySwoole\Ability\ProcessRegistry;
 use EasySwoole\EasySwoole\Ability\TaskManager;
 use EasySwoole\EasySwoole\Config;
 use EasySwoole\EasySwoole\Core;
 use EasySwoole\EasySwoole\Internal\Command\Utility;
+use EasySwoole\EasySwoole\Runtime\BridgeReply;
 use Swoole\Process;
 use Swoole\Server;
 use Throwable;
@@ -25,31 +27,35 @@ class BaseService
         private readonly Crontab $crontab,
     ) {}
 
-    public function dispatch(string $action, array $arguments = []): Reply
+    public function register(Bridge $bridge): void
     {
-        return match ($action) {
-            'serverStatus' => Reply::success([
+        $actions = [
+            'serverStatus' => fn (array $arguments): BridgeReply => BridgeReply::success([
                 'env' => Utility::generateEnv(Config::getInstance(), Core::getInstance()->runMode()),
                 'runtime' => $this->server->stats(),
             ]),
-            'processInfo' => Reply::success($this->registry->getProcessInfoList()),
-            'processTerminate' => $this->terminate($arguments['targets'] ?? [], $arguments['signal'] ?? SIGTERM),
-            'taskStatus' => Reply::success($this->taskStatus()),
-            'taskReload' => $this->reloadTask($arguments),
-            'crontabInfo' => Reply::success($this->crontabInfo()),
-            'crontabReload' => $this->reloadCrontab($arguments['signal'] ?? SIGTERM),
-            'stopCrontabRule', 'resumeCrontabRule', 'runCrontabJobNow',
-            'setCrontabRule', 'stopAllCrontabRule', 'resumeAllCrontabRule' => $this->crontabAction($action, $arguments),
-            default => Reply::failure('unknown Bridge action: ' . $action),
-        };
+            'processInfo' => fn (array $arguments): BridgeReply => BridgeReply::success($this->registry->getProcessInfoList()),
+            'processTerminate' => fn (array $arguments): BridgeReply => $this->terminate($arguments['targets'] ?? [], $arguments['signal'] ?? SIGTERM),
+            'taskStatus' => fn (array $arguments): BridgeReply => BridgeReply::success($this->taskStatus()),
+            'taskReload' => fn (array $arguments): BridgeReply => $this->reloadTask($arguments),
+            'crontabInfo' => fn (array $arguments): BridgeReply => BridgeReply::success($this->crontabInfo()),
+            'crontabReload' => fn (array $arguments): BridgeReply => $this->reloadCrontab($arguments['signal'] ?? SIGTERM),
+        ];
+        foreach ($actions as $action => $handler) {
+            $bridge->register($action, $handler);
+        }
+        foreach (['stopCrontabRule', 'resumeCrontabRule', 'runCrontabJobNow',
+            'setCrontabRule', 'stopAllCrontabRule', 'resumeAllCrontabRule'] as $action) {
+            $bridge->register($action, fn (array $arguments): BridgeReply => $this->crontabAction($action, $arguments));
+        }
     }
 
     protected function signal(int $pid, int $signal): bool { return Process::kill($pid, $signal); }
 
-    public function terminate(array $targets, int $signal): Reply
+    public function terminate(array $targets, int $signal): BridgeReply
     {
         if (!in_array($signal, [SIGTERM, SIGKILL], true)) {
-            return Reply::failure('unsupported process signal');
+            return BridgeReply::failure('unsupported process signal');
         }
         $results = [];
         $failed = false;
@@ -72,11 +78,11 @@ class BaseService
                 'message' => $deferred ? 'termination accepted' : ($sent ? 'signal sent' : 'signal failed')];
             $failed = $failed || !$sent;
         }
-        return new Reply($failed ? 'error' : 'ok', $failed ? 'some processes could not be signalled' : 'signals sent', $results);
+        return new BridgeReply($failed ? 'error' : 'ok', $failed ? 'some processes could not be signalled' : 'signals sent', $results);
     }
 
     /** 应答完整写入后才终止 Bridge 自身，避免依赖任意定时延迟。 */
-    public function afterReply(Reply $reply): void
+    public function afterReply(BridgeReply $reply): void
     {
         foreach (is_array($reply->data) ? $reply->data : [] as $row) {
             if (!is_array($row) || empty($row['deferred'])) {
@@ -101,35 +107,36 @@ class BaseService
         return $rows;
     }
 
-    private function reloadTask(array $arguments): Reply
+    private function reloadTask(array $arguments): BridgeReply
     {
         $group = $this->task->getConfig()->getServerName() . '.TaskWorker';
-        $targets = array_values(array_filter($this->registry->getProcessInfoList(),
-            static fn (array $row) => $row['processGroup'] === $group));
         if ($arguments['rolling'] ?? false) {
             // 滚动编排由 CLI 负责，运行侧只选择目标并核对请求中的进程身份。
             $id = $group . '.' . ($arguments['index'] ?? -1);
-            $targets = array_values(array_filter($targets,
-                static fn (array $row) => $row['processId'] === $id));
-            if ($targets) {
+            $current = $this->registry->getProcessInfo($id);
+            $targets = [];
+            if ($current !== null && $current['processGroup'] === $group) {
                 $targets = [[
                     'processId' => $id,
                     'pid' => $arguments['pid'] ?? null,
                     'generation' => $arguments['generation'] ?? null,
                 ]];
             }
+        } else {
+            $targets = array_values(array_filter($this->registry->getProcessInfoList(),
+                static fn (array $row) => $row['processGroup'] === $group));
         }
         return $targets
             ? $this->terminate($targets, $arguments['signal'] ?? SIGTERM)
-            : Reply::failure('No Task processes found for the requested target', []);
+            : BridgeReply::failure('No Task processes found for the requested target', []);
     }
 
-    private function reloadCrontab(int $signal): Reply
+    private function reloadCrontab(int $signal): BridgeReply
     {
         $group = $this->crontab->getConfig()->getServerName() . '.Crontab';
         $targets = array_values(array_filter($this->registry->getProcessInfoList(),
             static fn (array $row) => $row['processGroup'] === $group));
-        return $targets ? $this->terminate($targets, $signal) : Reply::failure('No crontab processes found in group ' . $group, []);
+        return $targets ? $this->terminate($targets, $signal) : BridgeReply::failure('No crontab processes found in group ' . $group, []);
     }
 
     private function crontabInfo(): array
@@ -142,15 +149,15 @@ class BaseService
         return $rows;
     }
 
-    private function crontabAction(string $action, array $arguments): Reply
+    private function crontabAction(string $action, array $arguments): BridgeReply
     {
         if ($action === 'stopAllCrontabRule') {
             $this->crontab->stopAll();
-            return Reply::success(message: 'all crontab jobs stopped');
+            return BridgeReply::success(message: 'all crontab jobs stopped');
         }
         if ($action === 'resumeAllCrontabRule') {
             $this->crontab->resumeAll();
-            return Reply::success(message: 'all crontab jobs resumed');
+            return BridgeReply::success(message: 'all crontab jobs resumed');
         }
         if (isset($arguments['taskNames'])) {
             $results = []; $failed = false;
@@ -161,38 +168,38 @@ class BaseService
                     $single['taskName'] = $name;
                     $reply = $this->crontabAction($action, $single);
                 } catch (Throwable $error) {
-                    $reply = Reply::failure($error->getMessage());
+                    $reply = BridgeReply::failure($error->getMessage());
                 }
                 $results[$name] = ['code' => $reply->code, 'message' => $reply->message];
                 $failed = $failed || !$reply->isSuccess();
             }
-            return new Reply($failed ? 'error' : 'ok', 'crontab operations completed', $results);
+            return new BridgeReply($failed ? 'error' : 'ok', 'crontab operations completed', $results);
         }
         $name = $arguments['taskName'] ?? '';
         if (!is_string($name) || $name === '') {
-            return Reply::failure('taskName is required');
+            return BridgeReply::failure('taskName is required');
         }
         $expected = $arguments['expected'][$name] ?? null;
         if ($expected !== null) {
             $current = $this->crontab->schedulerTable()->get($name);
             if ($current === false || $current['taskRule'] !== $expected['taskRule'] || $current['isStop'] !== $expected['isStop']) {
-                return Reply::failure('selected task has changed');
+                return BridgeReply::failure('selected task has changed');
             }
         }
         if ($action === 'runCrontabJobNow') {
             $response = $this->crontab->rightNow($name);
             if (!$response instanceof Response || $response->getStatus() === Response::STATUS_PACKAGE_READ_TIMEOUT) {
-                return new Reply('unknown', 'crontab reply timed out; execution result is unknown');
+                return new BridgeReply('unknown', 'crontab reply timed out; execution result is unknown');
             }
             return $response->getStatus() === Response::STATUS_OK
-                ? Reply::success(message: "crontab job [{$name}] completed")
-                : Reply::failure($response->getMsg() ?? Response::getReasonPhrase($response->getStatus()));
+                ? BridgeReply::success(message: "crontab job [{$name}] completed")
+                : BridgeReply::failure($response->getMsg() ?? Response::getReasonPhrase($response->getStatus()));
         }
         $done = match ($action) {
             'stopCrontabRule' => $this->crontab->stop($name),
             'resumeCrontabRule' => $this->crontab->resume($name),
             'setCrontabRule' => $this->crontab->resetJobRule($name, $arguments['taskRule'] ?? ''),
         };
-        return $done ? Reply::success(message: "crontab job [{$name}] updated") : Reply::failure("crontab job [{$name}] is not found");
+        return $done ? BridgeReply::success(message: "crontab job [{$name}] updated") : BridgeReply::failure("crontab job [{$name}] is not found");
     }
 }

@@ -31,7 +31,7 @@ class ServerManager
 
     private bool $daemonize = false;
 
-    function __construct()
+    public function __construct()
     {
         $this->mainServerEventRegister = new EventRegister();
     }
@@ -39,7 +39,7 @@ class ServerManager
      * @param string $serverName
      * @return null|Server|Port|WebSocketServer|HttpServer
      */
-    function getSwooleServer(string|null $serverName = null)
+    public function getSwooleServer(string|null $serverName = null)
     {
         if($serverName === null){
             return $this->swooleServer;
@@ -51,7 +51,7 @@ class ServerManager
         }
     }
 
-    function createSwooleServer($port,$type ,$address = '0.0.0.0',array $setting = [],...$args):bool
+    public function createSwooleServer($port,$type ,$address = '0.0.0.0',array $setting = [],...$args):bool
     {
         switch ($type){
             case EASYSWOOLE_SERVER:{
@@ -95,7 +95,7 @@ class ServerManager
         return $eventRegister;
     }
 
-    function getEventRegister(string|null $serverName = null):?EventRegister
+    public function getEventRegister(string|null $serverName = null):?EventRegister
     {
         if($serverName === null){
             return $this->mainServerEventRegister;
@@ -105,7 +105,7 @@ class ServerManager
         return null;
     }
 
-    function start()
+    public function start()
     {
         // 直接绑定最终列表，不额外区分框架内部事件与用户事件。
         foreach ($this->getEventRegister()->all() as $event => $callbacks) {
@@ -129,12 +129,12 @@ class ServerManager
         $this->getSwooleServer()->start();
     }
 
-    function isStart():bool
+    public function isStart():bool
     {
         return $this->isStart;
     }
 
-    function isDaemonize():bool
+    public function isDaemonize():bool
     {
         return $this->daemonize;
     }

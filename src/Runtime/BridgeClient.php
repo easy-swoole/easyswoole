@@ -2,11 +2,10 @@
 
 declare(strict_types=1);
 
-namespace EasySwoole\EasySwoole\Internal\Command;
+namespace EasySwoole\EasySwoole\Runtime;
 
-use EasySwoole\EasySwoole\Internal\Bridge\{Protocol, Reply};
+use EasySwoole\EasySwoole\Internal\Bridge\Protocol;
 use EasySwoole\EasySwoole\Internal\Deadline;
-use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 use RuntimeException;
 use Swoole\Coroutine;
 use Swoole\Coroutine\Scheduler;
@@ -14,16 +13,18 @@ use Swoole\Coroutine\Socket;
 use Throwable;
 use UnexpectedValueException;
 
-class RuntimeClient
+/** 固定项目与模式的本机管理客户端，不初始化应用或缓存服务实例。 */
+class BridgeClient
 {
-    private string $mode = 'dev';
-    public function setMode(string $mode): void { $this->mode = $mode; }
+    /** 目标在构造时确定，运行描述在每次请求时重新读取。 */
+    public function __construct(public readonly string $root, public readonly string $mode) {}
 
-    public function call(string $action, array $arguments = [], float $timeout = 3): Reply
+    /** expectedRunId 校验选择时的服务实例；arguments 仅包含业务参数。 */
+    public function call(string $action, array $arguments = [], float $timeout = 3, ?string $expectedRunId = null): BridgeReply
     {
         $deadline = Deadline::after($timeout);
-        $description = (new RuntimeInstance(RUNNING_ROOT, $this->mode))->read();
-        return $this->run(static function () use ($action, $arguments, $deadline, $description): Reply {
+        $description = (new RuntimeInstance($this->root, $this->mode))->read();
+        return $this->run(static function () use ($action, $arguments, $deadline, $description, $expectedRunId): BridgeReply {
             $socket = new Socket(AF_UNIX, SOCK_STREAM);
             $sent = false;
             try {
@@ -32,7 +33,7 @@ class RuntimeClient
                 }
                 $maxBytes = $description['maxPacketSize'] ?? Protocol::MAX_BYTES;
                 // 选择时的运行标识优先，不能把旧目标套用到新服务。
-                $runId = $arguments['runId'] ?? $description['runId'];
+                $runId = $expectedRunId ?? $description['runId'];
                 Protocol::send($socket, ['version' => RuntimeInstance::PROTOCOL_VERSION, 'runId' => $runId,
                     'action' => $action, 'arguments' => $arguments, 'timeout' => $deadline->remaining()], $deadline, $maxBytes);
                 $sent = true;
@@ -41,7 +42,7 @@ class RuntimeClient
                     || !is_string($response['runId'] ?? null)) {
                     throw new UnexpectedValueException('invalid Bridge response');
                 }
-                return new Reply($response['code'], $response['message'] ?? null, $response['data'] ?? null, $response['runId']);
+                return new BridgeReply($response['code'], $response['message'] ?? null, $response['data'] ?? null, $response['runId']);
             } catch (Throwable $error) {
                 if ($sent) {
                     throw new RuntimeException('Bridge response unavailable; operation result is unknown: ' . $error->getMessage(), 0, $error);
@@ -58,7 +59,8 @@ class RuntimeClient
         if (Coroutine::getCid() >= 0) {
             return $callback();
         }
-        $value = null; $error = null;
+        $value = null;
+        $error = null;
         $scheduler = new Scheduler();
         $scheduler->add(static function () use ($callback, &$value, &$error): void {
             try {
@@ -68,7 +70,7 @@ class RuntimeClient
             }
         });
         if (!$scheduler->start()) {
-            throw new RuntimeException('cannot start command coroutine scheduler');
+            throw new RuntimeException('cannot start Bridge coroutine scheduler');
         }
         if ($error !== null) {
             throw $error;

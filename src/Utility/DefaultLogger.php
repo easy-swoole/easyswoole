@@ -6,14 +6,16 @@ use EasySwoole\Command\Console\Color;
 use EasySwoole\EasySwoole\AbstractInterface\Log\LoggerInterface;
 use EasySwoole\EasySwoole\AbstractInterface\Log\LogLevelEnum;
 use EasySwoole\EasySwoole\ServerManager;
+use Swoole\Coroutine;
+use Swoole\Coroutine\System;
 
 class DefaultLogger implements LoggerInterface
 {
-    function __construct(
+    public function __construct(
         protected string $logDir,
         protected string|null $prefix,
     ){}
-    function log(string $msg, LogLevelEnum $logLevel = LogLevelEnum::INFO, ?string $category = null): bool
+    public function log(string $msg, LogLevelEnum $logLevel = LogLevelEnum::INFO, ?string $category = null): bool
     {
         $levelStr = $logLevel->name;
         $date = date('Ym');
@@ -27,11 +29,14 @@ class DefaultLogger implements LoggerInterface
             $category = 'debug';
         }
         $str = "[{$time}][{$levelStr}][{$category}]:{$msg}\n";
-        file_put_contents($filePath,"{$str}",FILE_APPEND|LOCK_EX);
-        return true;
+        // 显式使用协程文件 API，未开启 Hook 时等待文件锁也不阻塞 Worker。
+        if (Coroutine::getCid() >= 0) {
+            return System::writeFile($filePath, $str, FILE_APPEND | LOCK_EX) !== false;
+        }
+        return file_put_contents($filePath, $str, FILE_APPEND | LOCK_EX) !== false;
     }
 
-    function console(string $msg, LogLevelEnum $logLevel = LogLevelEnum::INFO, ?string $category = null):bool
+    public function console(string $msg, LogLevelEnum $logLevel = LogLevelEnum::INFO, ?string $category = null):bool
     {
         $levelStr = $logLevel->name;
         $time = date('Y-m-d H:i:s');

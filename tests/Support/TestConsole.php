@@ -12,7 +12,8 @@ class TestConsole extends Console
 {
     public function __construct(private object $fixture)
     {
-        parent::__construct(output: fopen('php://output', 'w'), terminal: new class extends Terminal {
+        $output = fopen('php://output', 'w');
+        parent::__construct(output: $output, error: $output, terminal: new class extends Terminal {
             public function supported(): bool { return false; }
         });
     }

@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace EasySwoole\EasySwoole\Test\Unit;
 
 use EasySwoole\EasySwoole\Config;
-use EasySwoole\EasySwoole\Internal\Bridge\{BaseService, Bridge};
+use EasySwoole\EasySwoole\Core;
+use EasySwoole\EasySwoole\Runtime\BridgeReply;
+use EasySwoole\EasySwoole\Ability\Bridge;
+use EasySwoole\EasySwoole\Internal\Bridge\{BaseService, BridgeProcess};
 use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 use EasySwoole\EasySwoole\Test\Support\FilesystemTestCase;
 use InvalidArgumentException;
@@ -23,10 +26,39 @@ final class BridgeTest extends FilesystemTestCase
         Config::getInstance()->load(['SERVER_NAME' => 'CustomApp']);
     }
 
+    public function testSingletonRegistrationDoesNotInitializeCoreOrCreateProcessResources(): void
+    {
+        $bridge = Bridge::getInstance();
+        $calls = 0;
+        $bridge->register('app.stats', static function (array $arguments) use (&$calls): BridgeReply {
+            $calls++;
+            return BridgeReply::success($arguments);
+        });
+        self::assertSame($bridge, Bridge::getInstance());
+        self::assertSame(0, $calls);
+        self::assertFalse(class_exists(Core::class, false));
+        self::assertFalse(defined('EASYSWOOLE_TEMP_DIR'));
+        self::assertSame(['store' => 'default'], $bridge->dispatch('app.stats', ['store' => 'default'])->data);
+        self::assertSame(1, $calls);
+    }
+
+    public function testDuplicateRegistrationFailsAndPreservesOriginalHandler(): void
+    {
+        $bridge = new Bridge();
+        $bridge->register('app.stats', static fn (array $arguments): BridgeReply => BridgeReply::success('original'));
+        try {
+            $bridge->register('app.stats', static fn (array $arguments): BridgeReply => BridgeReply::success('replacement'));
+            self::fail('同名动作不应覆盖原回调');
+        } catch (InvalidArgumentException $error) {
+            self::assertSame('Bridge action already registered: app.stats', $error->getMessage());
+        }
+        self::assertSame('original', $bridge->dispatch('app.stats')->data);
+    }
+
     public function testBridgeUsesNewProcessDefinitionAndStableRuntimeIdentity(): void
     {
         define('EASYSWOOLE_TEMP_DIR', '/tmp');
-        $bridge = new Bridge(new RuntimeInstance(RUNNING_ROOT, 'produce'), $this->createStub(BaseService::class));
+        $bridge = new BridgeProcess(new RuntimeInstance(RUNNING_ROOT, 'produce'), $this->createStub(BaseService::class), new Bridge());
         self::assertSame('easyswoole.bridge', $bridge->getConfig()->getProcessId());
         self::assertSame('CustomApp.produce.Bridge', $bridge->getConfig()->getProcessName());
         self::assertStringStartsWith('/tmp/bridge-', $bridge->getConfig()->getSocketFile());
@@ -48,7 +80,7 @@ final class BridgeTest extends FilesystemTestCase
             $this->expectException(InvalidArgumentException::class);
             $this->expectExceptionMessage('Bridge unix socket path must not exceed 100 bytes');
         }
-        $bridge = new Bridge(new RuntimeInstance(RUNNING_ROOT, 'dev'), $this->createStub(BaseService::class));
+        $bridge = new BridgeProcess(new RuntimeInstance(RUNNING_ROOT, 'dev'), $this->createStub(BaseService::class), new Bridge());
         self::assertSame(100, strlen($bridge->getConfig()->getSocketFile()));
     }
 
@@ -69,14 +101,14 @@ final class BridgeTest extends FilesystemTestCase
         Config::getInstance()->setConf('BRIDGE.maxPacketSize', $value);
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('BRIDGE.maxPacketSize must be a positive integer');
-        new Bridge(new RuntimeInstance(RUNNING_ROOT, 'dev'), $this->createStub(BaseService::class));
+        new BridgeProcess(new RuntimeInstance(RUNNING_ROOT, 'dev'), $this->createStub(BaseService::class), new Bridge());
     }
 
     public function testCustomPositivePacketSizeIsPreserved(): void
     {
         define('EASYSWOOLE_TEMP_DIR', '/tmp');
         Config::getInstance()->setConf('BRIDGE.maxPacketSize', 8192);
-        $bridge = new Bridge(new RuntimeInstance(RUNNING_ROOT, 'dev'), $this->createStub(BaseService::class));
+        $bridge = new BridgeProcess(new RuntimeInstance(RUNNING_ROOT, 'dev'), $this->createStub(BaseService::class), new Bridge());
         self::assertSame(8192, $bridge->maxPacketSize);
     }
 }

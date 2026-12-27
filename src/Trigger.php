@@ -25,17 +25,17 @@ class Trigger
     private mixed $onThrowable = null;
 
 
-    function __construct(TriggerInterface $trigger)
+    public function __construct(TriggerInterface $trigger)
     {
         $this->trigger = $trigger;
     }
 
-    function setOnError(callable $callback): void
+    public function setOnError(callable $callback): void
     {
         $this->onError = $callback;
     }
 
-    function setOnThrowable(callable $callback): void
+    public function setOnThrowable(callable $callback): void
     {
         $this->onThrowable = $callback;
     }

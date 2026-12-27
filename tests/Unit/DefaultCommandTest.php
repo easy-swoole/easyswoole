@@ -17,7 +17,7 @@ final class DefaultCommandTest extends TestCase
     public function testPublicCommandPathsArePreserved(): void
     {
         $app = new Application(); $app->addProvider(new DefaultCommandProvider());
-        $expected = ['install', 'server start', 'server stop', 'server reload', 'server status',
+        $expected = ['install', 'http check', 'http build-doc', 'server start', 'server stop', 'server restart', 'server reload', 'server status',
             'process show', 'process kill', 'task show', 'task reload', 'crontab show', 'crontab stop',
             'crontab stopAll', 'crontab resume', 'crontab resumeAll', 'crontab runJobNow',
             'crontab setCrontabRule', 'crontab reload'];
@@ -37,18 +37,17 @@ final class DefaultCommandTest extends TestCase
         }
     }
 
-    public function testHttpGroupIsNotRegisteredOrShownInHelp(): void
+    public function testHttpGroupHelpDoesNotInitializeFramework(): void
     {
         $app = new class extends CommandRunner {
             public int $initializations = 0;
             protected function initializeRuntime(?string $mode): void { ++$this->initializations; }
         };
-        self::assertArrayNotHasKey('http', $app->registry()->definitions());
-        self::assertStringNotContainsString('HTTP declaration tools', $app->dispatch([])->message);
-        foreach ([['http'], ['http', 'check'], ['http', '--help']] as $argv) {
+        self::assertArrayHasKey('http', $app->registry()->definitions());
+        foreach ([['http'], ['http', 'check', '--help'], ['http', 'build-doc', '--help']] as $argv) {
             $result = $app->dispatch($argv);
-            self::assertSame(2, $result->exitCode);
-            self::assertStringContainsString('unknown command: http', $result->message);
+            self::assertSame(0, $result->exitCode);
+            self::assertStringContainsString('http', $result->message);
         }
         self::assertSame(0, $app->initializations);
     }
@@ -59,10 +58,10 @@ final class DefaultCommandTest extends TestCase
             public int $initializations = 0;
             protected function initializeRuntime(?string $mode): void { ++$this->initializations; }
         };
-        foreach ([[], ['server'], ['server', 'start', '--help'], ['help', 'process', 'kill']] as $argv) {
+        foreach ([[], ['server'], ['server', 'start', '--help'], ['server', 'restart', '--help'], ['help', 'process', 'kill']] as $argv) {
             self::assertSame(0, $app->dispatch($argv)->exitCode);
         }
-        foreach ([['process', 'kill', '--pid=bad'], ['server', 'start', '--mode'],
+        foreach ([['process', 'kill', '--pid=bad'], ['server', 'start', '--mode'], ['server', 'restart', '--d=invalid'], ['server', 'restart', '--unknown'],
             ['crontab', 'setCrontabRule'], ['task', 'reload', '--timeout=0'], ['server', 'typo']] as $argv) {
             self::assertSame(2, $app->dispatch($argv)->exitCode);
         }
@@ -74,6 +73,26 @@ final class DefaultCommandTest extends TestCase
         self::assertSame(0, $app->initializations);
     }
 
+    public function testServerTimeoutRejectsInvalidInputBeforeCreatingCommand(): void
+    {
+        $app = new Application();
+        $app->addProvider(new DefaultCommandProvider());
+        $definition = $app->registry()->definition('server');
+        $app->registry()->replace($definition, static function (): CommandInterface {
+            self::fail('非法超时参数不应创建命令或发送停止信号');
+        });
+        foreach (['stop', 'restart'] as $action) {
+            foreach (['--timeout=0', '--timeout=-1', '--timeout=abc', '--timeout=INF', '--timeout=1e999', '--timeout=', '--timeout'] as $option) {
+                $result = $app->dispatch(['server', $action, $option]);
+                self::assertSame(2, $result->exitCode, $action . ' ' . $option);
+                self::assertStringContainsString('timeout', $result->message);
+            }
+            $help = $app->dispatch(['server', $action, '--help', '--timeout=bad']);
+            self::assertSame(0, $help->exitCode);
+            self::assertStringContainsString('--timeout', $help->message);
+        }
+    }
+
     public function testExistingOptionSpellingsAndValuesBind(): void
     {
         $app = new Application();
@@ -82,7 +101,16 @@ final class DefaultCommandTest extends TestCase
         $binder = new InputBinder();
         foreach ([
             [['server', 'start', '-d', '--mode=produce'], 'd', true],
+            [['server', 'restart'], 'mode', 'dev'],
+            [['server', 'restart'], 'd', true],
+            [['server', 'restart', '--mode=produce', '--d=false'], 'mode', 'produce'],
+            [['server', 'restart', '--d=false'], 'd', false],
+            [['server', 'restart', '--force'], 'force', true],
             [['server', 'stop', '-force'], 'force', true],
+            [['server', 'stop'], 'timeout', 15.0],
+            [['server', 'restart'], 'timeout', 15.0],
+            [['server', 'stop', '--timeout=60'], 'timeout', 60.0],
+            [['server', 'restart', '--timeout=.5'], 'timeout', .5],
             [['process', 'kill', '--pid=9501', '--force=false'], 'pid', 9501],
             [['task', 'reload', '--rolling', '--timeout=5'], 'rolling', true],
             [['task', 'reload', '--rolling=true', '--timeout=5'], 'timeout', 5.0],
@@ -115,6 +143,19 @@ final class DefaultCommandTest extends TestCase
         self::assertStringContainsString('--d', $start);
         self::assertStringNotContainsString('--force', $start);
         self::assertSame(0, $app->initializations);
+    }
+
+    public function testReloadHelpStatesNativeWorkerScopeAndKeepsExistingOptions(): void
+    {
+        $app = new Application();
+        $app->addProvider(new DefaultCommandProvider());
+        foreach ([['server'], ['server', 'reload', '--help'], ['help', 'server', 'reload']] as $argv) {
+            $result = $app->dispatch($argv);
+            self::assertSame(0, $result->exitCode);
+            self::assertStringContainsString('reload native Swoole Workers only', $result->message);
+        }
+        $reload = $app->registry()->definition('server')->actionDefinition('reload');
+        self::assertSame(['mode'], array_keys($reload->options()));
     }
 
     public function testEveryGroupShowsEmptyActionHelpWithoutCreatingItsCommand(): void

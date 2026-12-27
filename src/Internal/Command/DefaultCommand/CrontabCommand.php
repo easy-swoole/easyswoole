@@ -12,18 +12,19 @@ use EasySwoole\Command\Definition\CommandDefinition;
 use EasySwoole\Command\Definition\Option;
 use EasySwoole\Command\Input\Input;
 use EasySwoole\Command\Result\CommandResult;
-use EasySwoole\EasySwoole\Internal\Command\RuntimeClient;
+use EasySwoole\EasySwoole\Ability\Bridge;
+use EasySwoole\EasySwoole\Runtime\BridgeClient;
 use EasySwoole\EasySwoole\Internal\Command\Utility;
 use UnexpectedValueException;
 
 /** 定时任务组命令，暂停、恢复和立即执行共用目标选择流程。 */
 class CrontabCommand implements CommandInterface
 {
-    public function __construct(private ?RuntimeClient $runtime = null) {}
+    public function __construct(private ?BridgeClient $runtime = null) {}
 
     public static function createDefinition(): CommandDefinition
     {
-        $definition = CommandDefinition::create('crontab')->description('EasySwoole crontab manager');
+        $definition = CommandDefinition::create('crontab')->description('EasySwoole crontab manager')->metadata('runtime', false);
         $definition->action(
             ActionDefinition::create('show')
                 ->description('show crontab task info')
@@ -84,20 +85,19 @@ class CrontabCommand implements CommandInterface
 
     public function execute(Input $input, Console $console): CommandResult
     {
-        $this->runtime ??= new RuntimeClient();
-        $this->runtime->setMode($input->option('mode') ?? 'dev');
+        $runtime = $this->runtime ?? Bridge::getInstance()->client($input->option('mode') ?? 'dev');
         return match ($input->action()) {
-            'show' => $this->show(),
-            'stop', 'resume', 'runJobNow' => $this->task($input, $console),
-            'stopAll', 'resumeAll' => $this->allTasks($input),
-            'setCrontabRule' => $this->setCrontabRule($input),
-            'reload' => $this->reload($input),
+            'show' => $this->show($runtime),
+            'stop', 'resume', 'runJobNow' => $this->task($input, $console, $runtime),
+            'stopAll', 'resumeAll' => $this->allTasks($input, $runtime),
+            'setCrontabRule' => $this->setCrontabRule($input, $runtime),
+            'reload' => $this->reload($input, $runtime),
         };
     }
 
-    private function show(): CommandResult
+    private function show(BridgeClient $runtime): CommandResult
     {
-        $reply = $this->runtime->call('crontabInfo');
+        $reply = $runtime->call('crontabInfo');
         if (!$reply->isSuccess()) {
             return CommandResult::failure($reply->message);
         }
@@ -135,7 +135,7 @@ class CrontabCommand implements CommandInterface
         return implode(PHP_EOL, $lines);
     }
 
-    private function task(Input $input, Console $console): CommandResult
+    private function task(Input $input, Console $console, BridgeClient $runtime): CommandResult
     {
         $action = $input->action();
         $bridgeAction = match ($action) {
@@ -146,7 +146,7 @@ class CrontabCommand implements CommandInterface
         $timeout = $action === 'runJobNow' ? 7.0 : 3.0;
         $taskName = $input->option('taskName');
         if ($taskName !== null) {
-            $reply = $this->runtime->call($bridgeAction, ['taskName' => $taskName], $timeout);
+            $reply = $runtime->call($bridgeAction, ['taskName' => $taskName], $timeout);
             return new CommandResult($reply->isSuccess() ? 0 : 1, $reply->message, [
                 $taskName => ['code' => $reply->code, 'message' => $reply->message],
             ]);
@@ -154,7 +154,7 @@ class CrontabCommand implements CommandInterface
         if (!$console->interactive()) {
             return CommandResult::failure('interactive selection requires a terminal; pass --taskName');
         }
-        $snapshot = $this->runtime->call('crontabInfo');
+        $snapshot = $runtime->call('crontabInfo');
         if (!$snapshot->isSuccess()) {
             return CommandResult::failure($snapshot->message);
         }
@@ -182,11 +182,10 @@ class CrontabCommand implements CommandInterface
         foreach ($selected as $task) {
             $expected[$task['taskName']] = ['taskRule' => $task['taskRule'], 'isStop' => $task['isStop']];
         }
-        $reply = $this->runtime->call($bridgeAction, [
-            'runId' => $snapshot->runId,
+        $reply = $runtime->call($bridgeAction, [
             'taskNames' => array_column($selected, 'taskName'),
             'expected' => $expected,
-        ], $action === 'runJobNow' ? $timeout * count($selected) : $timeout);
+        ], $action === 'runJobNow' ? $timeout * count($selected) : $timeout, expectedRunId: $snapshot->runId);
         $messages = [];
         foreach ($reply->data ?? [] as $name => $row) {
             $messages[] = $name . ': ' . $row['message'];
@@ -202,22 +201,22 @@ class CrontabCommand implements CommandInterface
         return $console->select("Select crontab tasks to {$verb}:", $items, multiple: true)->values();
     }
 
-    private function allTasks(Input $input): CommandResult
+    private function allTasks(Input $input, BridgeClient $runtime): CommandResult
     {
         $action = $input->action() === 'stopAll' ? 'stopAllCrontabRule' : 'resumeAllCrontabRule';
-        $reply = $this->runtime->call($action);
+        $reply = $runtime->call($action);
         return new CommandResult($reply->isSuccess() ? 0 : 1, $reply->message, $reply->isSuccess() ? $reply->message : null);
     }
 
-    private function setCrontabRule(Input $input): CommandResult
+    private function setCrontabRule(Input $input, BridgeClient $runtime): CommandResult
     {
-        $reply = $this->runtime->call('setCrontabRule', ['taskName' => $input->option('taskName'), 'taskRule' => $input->option('taskRule')]);
+        $reply = $runtime->call('setCrontabRule', ['taskName' => $input->option('taskName'), 'taskRule' => $input->option('taskRule')]);
         return new CommandResult($reply->isSuccess() ? 0 : 1, $reply->message, $reply->isSuccess() ? $reply->message : null);
     }
 
-    private function reload(Input $input): CommandResult
+    private function reload(Input $input, BridgeClient $runtime): CommandResult
     {
-        $reply = $this->runtime->call('crontabReload', ['signal' => $input->option('force') ? SIGKILL : SIGTERM]);
+        $reply = $runtime->call('crontabReload', ['signal' => $input->option('force') ? SIGKILL : SIGTERM]);
         return new CommandResult($reply->isSuccess() ? 0 : 1, $reply->message, $reply->data);
     }
 }

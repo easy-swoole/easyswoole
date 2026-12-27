@@ -12,19 +12,20 @@ use EasySwoole\Command\Definition\CommandDefinition;
 use EasySwoole\Command\Definition\Option;
 use EasySwoole\Command\Input\Input;
 use EasySwoole\Command\Result\CommandResult;
-use EasySwoole\EasySwoole\Internal\Bridge\Reply;
-use EasySwoole\EasySwoole\Internal\Command\RuntimeClient;
+use EasySwoole\EasySwoole\Runtime\BridgeReply;
+use EasySwoole\EasySwoole\Ability\Bridge;
+use EasySwoole\EasySwoole\Runtime\BridgeClient;
 use EasySwoole\EasySwoole\Internal\Command\Utility;
 use UnexpectedValueException;
 
 /** 进程组命令负责展示与目标选择，运行侧核对身份并发送信号。 */
 class ProcessCommand implements CommandInterface
 {
-    public function __construct(private ?RuntimeClient $runtime = null) {}
+    public function __construct(private ?BridgeClient $runtime = null) {}
 
     public static function createDefinition(): CommandDefinition
     {
-        $definition = CommandDefinition::create('process')->description('EasySwoole process manager');
+        $definition = CommandDefinition::create('process')->description('EasySwoole process manager')->metadata('runtime', false);
         $definition->action(
             ActionDefinition::create('show')
                 ->description('show EasySwoole process list')
@@ -51,17 +52,16 @@ class ProcessCommand implements CommandInterface
 
     public function execute(Input $input, Console $console): CommandResult
     {
-        $this->runtime ??= new RuntimeClient();
-        $this->runtime->setMode($input->option('mode') ?? 'dev');
+        $runtime = $this->runtime ?? Bridge::getInstance()->client($input->option('mode') ?? 'dev');
         return match ($input->action()) {
-            'show' => $this->show(),
-            'kill' => $this->kill($input, $console),
+            'show' => $this->show($runtime),
+            'kill' => $this->kill($input, $console, $runtime),
         };
     }
 
-    private function processList(): Reply
+    private function processList(BridgeClient $runtime): BridgeReply
     {
-        $reply = $this->runtime->call('processInfo');
+        $reply = $runtime->call('processInfo');
         if (!$reply->isSuccess()) {
             return $reply;
         }
@@ -78,18 +78,18 @@ class ProcessCommand implements CommandInterface
         return $reply;
     }
 
-    private function show(): CommandResult
+    private function show(BridgeClient $runtime): CommandResult
     {
-        $reply = $this->processList();
+        $reply = $this->processList($runtime);
         if (!$reply->isSuccess()) {
             return CommandResult::failure($reply->message);
         }
         return CommandResult::success($this->formatProcessList($reply->data), $reply->data);
     }
 
-    private function kill(Input $input, Console $console): CommandResult
+    private function kill(Input $input, Console $console, BridgeClient $runtime): CommandResult
     {
-        $snapshot = $this->processList();
+        $snapshot = $this->processList($runtime);
         if (!$snapshot->isSuccess()) {
             return CommandResult::failure($snapshot->message);
         }
@@ -122,9 +122,8 @@ class ProcessCommand implements CommandInterface
         if (!$selected) {
             return CommandResult::success('No processes matched the specified filters.', []);
         }
-        $reply = $this->runtime->call('processTerminate', ['runId' => $snapshot->runId,
-            'targets' => array_map(static fn (array $row) => array_intersect_key($row, array_flip(['processId', 'generation', 'pid'])), $selected),
-            'signal' => $force ? SIGKILL : SIGTERM]);
+        $reply = $runtime->call('processTerminate', ['targets' => array_map(static fn (array $row) => array_intersect_key($row, array_flip(['processId', 'generation', 'pid'])), $selected),
+            'signal' => $force ? SIGKILL : SIGTERM], expectedRunId: $snapshot->runId);
         $messages = [];
         foreach ($reply->data ?? [] as $row) {
             $messages[] = ($row['processName'] ?? $row['target']['processId'] ?? '?') . ': ' . $row['message'];

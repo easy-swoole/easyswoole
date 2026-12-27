@@ -8,6 +8,7 @@ use EasySwoole\Command\CommandRegistry;
 use EasySwoole\Command\Contracts\CommandProviderInterface;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\CrontabCommand;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\InstallCommand;
+use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\HttpCommand;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ProcessCommand;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerCommand;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\TaskCommand;
@@ -18,7 +19,7 @@ final class DefaultCommandProvider implements CommandProviderInterface
     {
         foreach ([InstallCommand::class, ServerCommand::class,
             ProcessCommand::class, CrontabCommand::class,
-            TaskCommand::class] as $class) {
+            TaskCommand::class, HttpCommand::class] as $class) {
             $registry->register($class::createDefinition(), static fn () => new $class());
         }
     }

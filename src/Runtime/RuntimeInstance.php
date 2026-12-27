@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Runtime;
 
+use EasySwoole\EasySwoole\Internal\Deadline;
 use InvalidArgumentException;
 use LogicException;
 use RuntimeException;
 use UnexpectedValueException;
+use Throwable;
 
 /** 本机实例占用和定位文件，不承担组件就绪判断。 */
 final class RuntimeInstance
@@ -26,18 +28,35 @@ final class RuntimeInstance
 
     public function path(): string { return $this->root . '/.easyswoole/' . $this->mode . '.json'; }
 
-    public function acquire(): void
+    /** 普通启动立即检查；重启可在指定时间内等待旧实例释放占用。 */
+    public function acquire(float $timeout = 0): void
     {
+        $deadline = $timeout === 0.0 ? null : Deadline::after($timeout);
         $directory = dirname($this->path());
         if (!is_dir($directory) && !mkdir($directory, 0700, true) && !is_dir($directory)) {
             throw new RuntimeException('cannot create runtime directory');
         }
         $handle = fopen($directory . '/' . $this->mode . '.instance.lock', 'c');
-        if ($handle === false || !flock($handle, LOCK_EX | LOCK_NB)) {
-            if (is_resource($handle)) {
-                fclose($handle);
-            }
-            throw new RuntimeException('an instance is already running for mode ' . $this->mode);
+        if ($handle === false) {
+            throw new RuntimeException('cannot open instance lock for mode ' . $this->mode);
+        }
+        try {
+            do {
+                $deadline?->remaining();
+                if (flock($handle, LOCK_EX | LOCK_NB, $wouldBlock)) {
+                    break;
+                }
+                if (!$wouldBlock) {
+                    throw new RuntimeException('cannot acquire instance lock for mode ' . $this->mode);
+                }
+                if ($deadline === null) {
+                    throw new RuntimeException('an instance is already running for mode ' . $this->mode);
+                }
+                usleep((int) (min(.05, $deadline->remaining()) * 1e6));
+            } while (true);
+        } catch (Throwable $error) {
+            fclose($handle);
+            throw $error;
         }
         // 句柄随 fork 继承，只关闭本进程引用，不主动解锁共享文件描述。
         $this->occupancy = $handle;

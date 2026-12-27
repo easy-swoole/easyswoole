@@ -6,7 +6,12 @@ namespace EasySwoole\EasySwoole;
 
 use EasySwoole\Component\Container\Di;
 use EasySwoole\Crontab\JobInterface;
+use EasySwoole\EasySwoole\Ability\Bridge;
 use EasySwoole\EasySwoole\Ability\Crontab;
+use EasySwoole\EasySwoole\Runtime\BridgeReply;
+use App\HttpController\Index;
+use EasySwoole\EasySwoole\Internal\Http\Dispatcher;
+use EasySwoole\HttpAnnotation\Document\Document;
 use EasySwoole\EasySwoole\Ability\ProcessRegistry;
 use EasySwoole\EasySwoole\AbstractInterface\Event;
 use EasySwoole\EasySwoole\Runtime\EventRegister;
@@ -47,11 +52,28 @@ final class EasySwooleEvent implements Event
     public static function initialize()
     {
         file_put_contents(RUNNING_ROOT . '/events', "initialize\n", FILE_APPEND);
+        $bridge = Bridge::getInstance();
+        $bridge->register('fixture.echo', static fn (array $arguments): BridgeReply => BridgeReply::success([
+            'arguments' => $arguments, 'pid' => getmypid(), 'mode' => Core::getInstance()->runMode(),
+        ]));
+        $bridge->register('fixture.control', static fn (array $arguments): BridgeReply => BridgeReply::success([
+            ProcessRegistry::getInstance()->getProcessInfo('easyswoole.bridge') + ['deferred' => true, 'signal' => SIGKILL],
+        ]));
+        $bridge->register('fixture.fail', static fn (array $arguments): BridgeReply => throw new RuntimeException('fixture action failed'));
         $config = (new ProcessConfig('runtime.custom'))
             ->setProcessName('Runtime.custom')->setProcessGroup('Runtime.custom');
         ProcessRegistry::getInstance()->addProcess(new RuntimeTestProcess($config));
         Crontab::getInstance()->register(new RuntimeTestJob());
         $di = Di::getInstance();
+        $di->factory(Document::class, static function (): Document {
+            $config = Dispatcher::getInstance()->getConfig();
+            $document = new Document(
+                $config->getControllerDir() ?: EASYSWOOLE_ROOT . '/App/HttpController',
+                $config->getNamespacePrefix()
+            );
+            $document->getConfig()->setPathMap([Index::class => ['test' => '/hello/{who}']]);
+            return $document;
+        });
         $di->set(SysConst::HTTP_GLOBAL_ON_REQUEST, static function ($request, $response): bool {
             $path = $request->getUri()->getPath();
             file_put_contents(RUNNING_ROOT . '/http-hooks', "before:{$path}\n", FILE_APPEND);
@@ -81,6 +103,7 @@ final class EasySwooleEvent implements Event
     public static function mainServerCreate(EventRegister $register)
     {
         file_put_contents(RUNNING_ROOT . '/events', "mainServerCreate\n", FILE_APPEND);
+        Bridge::getInstance()->register('fixture.main', static fn (array $arguments): BridgeReply => BridgeReply::success('mainServerCreate'));
         if (Config::getInstance()->getConf('TEST_REPLACE_EVENTS')) {
             $register->set(EventRegister::onManagerStart, static function (): void {
                 file_put_contents(RUNNING_ROOT . '/replaced-manager-start', 'yes');

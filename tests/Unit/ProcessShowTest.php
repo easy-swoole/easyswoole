@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Test\Unit;
 
-use EasySwoole\EasySwoole\Internal\Bridge\Reply;
+use EasySwoole\EasySwoole\Runtime\BridgeReply;
 use EasySwoole\Command\Application;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ProcessCommand;
 use EasySwoole\EasySwoole\Test\Support\RuntimeStub;
@@ -18,7 +18,7 @@ final class ProcessShowTest extends TestCase
             'processGroup' => 'workers', 'registeredAt' => 1700000000123, 'memoryUsage' => 4096,
             'lastHeartbeatDelayMs' => 250, 'maxHeartbeatDelayMs' => 500]];
         $app = new Application();
-        $app->addCommand(new ProcessCommand(new RuntimeStub([Reply::success($rows)])));
+        $app->addCommand(new ProcessCommand(new RuntimeStub([BridgeReply::success($rows)])));
         $result = $app->dispatch(['process', 'show']);
         self::assertSame($rows, $result->data);
         self::assertStringContainsString(date('Y-m-d H:i:s', 1700000000), $result->message);
@@ -30,7 +30,7 @@ final class ProcessShowTest extends TestCase
     public function testUnavailableBridgeResultIsPreserved(): void
     {
         $app = new Application();
-        $app->addCommand(new ProcessCommand(new RuntimeStub([Reply::failure('offline')])));
+        $app->addCommand(new ProcessCommand(new RuntimeStub([BridgeReply::failure('offline')])));
         $result = $app->dispatch(['process', 'show']);
         self::assertSame(1, $result->exitCode);
         self::assertSame('offline', $result->message);
@@ -40,7 +40,7 @@ final class ProcessShowTest extends TestCase
         $rows = [['processId' => 'worker', 'pid' => 123, 'generation' => 2,
             'processName' => "bad\e[31m\nname", 'processGroup' => "group\tname"]];
         $app = new Application();
-        $app->addCommand(new ProcessCommand(new RuntimeStub([Reply::success($rows)])));
+        $app->addCommand(new ProcessCommand(new RuntimeStub([BridgeReply::success($rows)])));
         $result = $app->dispatch(['process', 'show']);
         self::assertStringNotContainsString("\e", $result->message);
         self::assertStringContainsString('bad?[31m?name  PID 123  Generation 2', $result->message);

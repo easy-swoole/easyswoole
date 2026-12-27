@@ -6,7 +6,7 @@ namespace EasySwoole\EasySwoole\Test\Unit;
 
 use EasySwoole\Command\Application;
 use EasySwoole\Command\Console\Console;
-use EasySwoole\EasySwoole\Internal\Bridge\Reply;
+use EasySwoole\EasySwoole\Runtime\BridgeReply;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\TaskCommand;
 use EasySwoole\EasySwoole\Test\Support\RuntimeStub;
 use PHPUnit\Framework\TestCase;
@@ -37,24 +37,24 @@ final class TaskCommandTest extends TestCase
 
     public function testRollingReloadWithNoWorkersFailsWithoutSubmittingRestart(): void
     {
-        $runtime = new RuntimeStub([new Reply(data: [], runId: 'starting')]);
+        $runtime = new RuntimeStub([new BridgeReply(data: [], runId: 'starting')]);
         $app = new Application();
         $app->addCommand(new TaskCommand($runtime));
         $result = $app->dispatch(['task', 'reload', '--rolling']);
         self::assertSame(1, $result->exitCode);
         self::assertSame('No Task workers available for rolling reload', $result->message);
         self::assertSame([], $result->data);
-        self::assertSame([['taskStatus', [], 3.0]], $runtime->calls);
+        self::assertSame([['taskStatus', [], 3.0, null]], $runtime->calls);
     }
 
     public function testRollingReloadDoesNotCompleteWithAReplyAfterItsBudget(): void
     {
         $runtime = new RuntimeStub([
-            new Reply(data: [0 => ['pid' => 111, 'generation' => 1, 'accepting' => 1]], runId: 'original'),
-            Reply::success(),
-            static function (): Reply {
+            new BridgeReply(data: [0 => ['pid' => 111, 'generation' => 1, 'accepting' => 1]], runId: 'original'),
+            BridgeReply::success(),
+            static function (): BridgeReply {
                 usleep(200000);
-                return Reply::success([0 => ['pid' => 222, 'generation' => 2, 'accepting' => 1]]);
+                return BridgeReply::success([0 => ['pid' => 222, 'generation' => 2, 'accepting' => 1]]);
             },
         ]);
         $action = new class($runtime) extends TaskCommand {
@@ -77,11 +77,11 @@ final class TaskCommandTest extends TestCase
     public function testOrdinaryReloadSubmitsOneRuntimeRequestAndPreservesPartialResults(): void
     {
         $rows = [['pid' => 123, 'code' => 'ok'], ['pid' => 456, 'code' => 'error']];
-        $runtime = new RuntimeStub([Reply::failure('some signals failed', $rows)]);
+        $runtime = new RuntimeStub([BridgeReply::failure('some signals failed', $rows)]);
         $app = new Application();
         $app->addCommand(new TaskCommand($runtime));
         $result = $app->dispatch(['task', 'reload', '--force=false']);
-        self::assertSame([['taskReload', ['signal' => SIGTERM], 3.0]], $runtime->calls);
+        self::assertSame([['taskReload', ['signal' => SIGTERM], 3.0, null]], $runtime->calls);
         self::assertSame(1, $result->exitCode);
         self::assertSame($rows, $result->data);
     }
@@ -90,7 +90,7 @@ final class TaskCommandTest extends TestCase
     {
         $rows = [0 => ['pid' => 123, 'accepting' => 0, 'running' => 1, 'success' => 5, 'fail' => 2, 'startUpTime' => 1700000000]];
         $app = new Application();
-        $app->addCommand(new TaskCommand(new RuntimeStub([Reply::success($rows)])));
+        $app->addCommand(new TaskCommand(new RuntimeStub([BridgeReply::success($rows)])));
         $result = $app->dispatch(['task', 'show']);
         self::assertSame($rows, $result->data);
         self::assertStringContainsString('State draining', $result->message);
@@ -99,9 +99,9 @@ final class TaskCommandTest extends TestCase
     public function testRollingReloadUsesOriginalRunAndGenerationAndWaitsForReplacement(): void
     {
         $runtime = new RuntimeStub([
-            new Reply(data: [0 => ['pid' => 111, 'generation' => 1, 'accepting' => 1]], runId: 'original'),
-            Reply::success(),
-            Reply::success([0 => ['pid' => 222, 'generation' => 2, 'accepting' => 1]]),
+            new BridgeReply(data: [0 => ['pid' => 111, 'generation' => 1, 'accepting' => 1]], runId: 'original'),
+            BridgeReply::success(),
+            BridgeReply::success([0 => ['pid' => 222, 'generation' => 2, 'accepting' => 1]]),
         ]);
         $action = new class($runtime) extends TaskCommand {
             protected function pidExists(int $pid): bool { return false; }
@@ -114,7 +114,10 @@ final class TaskCommandTest extends TestCase
         } finally { fclose($output); }
         self::assertSame(0, $result->exitCode);
         self::assertSame([0 => ['oldPid' => 111, 'pid' => 222, 'signal' => SIGTERM]], $result->data);
-        self::assertSame('original', $runtime->calls[1][1]['runId']);
+        self::assertSame('original', $runtime->calls[1][3]);
+        self::assertSame('original', $runtime->calls[2][3]);
+        self::assertArrayNotHasKey('runId', $runtime->calls[1][1]);
+        self::assertSame([], $runtime->calls[2][1]);
         self::assertSame(1, $runtime->calls[1][1]['generation']);
         self::assertLessThanOrEqual(1, $runtime->calls[1][2]);
         self::assertLessThanOrEqual($runtime->calls[1][2], $runtime->calls[2][2]);
@@ -122,13 +125,13 @@ final class TaskCommandTest extends TestCase
     public function testRollingFailureKeepsCompletedWorkersAndStopsFurtherRequests(): void
     {
         $runtime = new RuntimeStub([
-            new Reply(data: [
+            new BridgeReply(data: [
                 0 => ['pid' => 111, 'generation' => 1, 'accepting' => 1],
                 1 => ['pid' => 333, 'generation' => 1, 'accepting' => 1],
             ], runId: 'original'),
-            Reply::success(),
-            Reply::success([0 => ['pid' => 222, 'generation' => 2, 'accepting' => 1]]),
-            Reply::failure('worker has changed'),
+            BridgeReply::success(),
+            BridgeReply::success([0 => ['pid' => 222, 'generation' => 2, 'accepting' => 1]]),
+            BridgeReply::failure('worker has changed'),
         ]);
         $action = new class($runtime) extends TaskCommand {
             protected function pidExists(int $pid): bool { return false; }

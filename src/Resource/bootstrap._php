@@ -2,5 +2,6 @@
 
 use EasySwoole\EasySwoole\Ability\CommandRunner;
 
-// 在这里定义常量、扩展自动加载或注册组件命令。
+// 在这里定义常量、扩展自动加载或注册命令定义与延迟工厂，不构造业务连接。
+// 命令默认在参数校验后初始化框架；纯工具命令可声明 metadata('runtime', false)。
 // CommandRunner::getInstance()->addProvider($provider);

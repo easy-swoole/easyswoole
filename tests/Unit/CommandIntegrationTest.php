@@ -19,7 +19,8 @@ use EasySwoole\Command\Input\Input;
 use EasySwoole\Command\Result\CommandResult;
 use EasySwoole\Command\Validation\Rules;
 use EasySwoole\EasySwoole\Ability\CommandRunner;
-use EasySwoole\EasySwoole\Internal\Command\{RuntimeClient, ServerControlService};
+use EasySwoole\EasySwoole\Internal\Command\ServerControlService;
+use EasySwoole\EasySwoole\Runtime\BridgeClient;
 use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -98,7 +99,7 @@ final class CommandIntegrationTest extends TestCase
         $file = tempnam(sys_get_temp_dir(), 'es-posix-');
         file_put_contents($file, '123');
         try {
-            $this->expectExceptionMessage('stop server fail for pid:123');
+            $this->expectExceptionMessage('stop server fail for pid:123, try [php easyswoole.php server stop --force] again');
             $service->stop($file, timeout: .1);
         } finally {
             self::assertSame('123', file_get_contents($file));
@@ -106,7 +107,7 @@ final class CommandIntegrationTest extends TestCase
         }
     }
 
-    public function testExternalComponentCanRegisterWithoutFrameworkInitialization(): void
+    public function testExternalComponentCanOptOutOfFrameworkInitialization(): void
     {
         $dependency = new stdClass();
         $runner = new class extends CommandRunner {
@@ -119,7 +120,7 @@ final class CommandIntegrationTest extends TestCase
             {
                 $registry->add(new class($this->dependency) implements CommandInterface {
                     public function __construct(private object $dependency) {}
-                    public function definition(): CommandDefinition { return CommandDefinition::create('component')->description('Component commands')->action(ActionDefinition::create('check')->option(Option::flag('enabled'))); }
+                    public function definition(): CommandDefinition { return CommandDefinition::create('component')->description('Component commands')->metadata('runtime', false)->action(ActionDefinition::create('check')->option(Option::flag('enabled'))); }
                     public function execute(Input $input, Console $console): CommandResult { return CommandResult::success(data: [$this->dependency, $input->option('enabled')]); }
                 });
             }
@@ -246,7 +247,7 @@ final class CommandIntegrationTest extends TestCase
 
     public function testRuntimeClientUsesExistingCoroutineAndPropagatesErrors(): void
     {
-        $client = new RuntimeClient();
+        $client = new BridgeClient(sys_get_temp_dir(), 'dev');
         $cid = $client->run(fn () => Coroutine::getCid());
         self::assertGreaterThanOrEqual(0, $cid);
         self::assertTrue($client->run(fn () => $client->run(fn () => Coroutine::getCid()) === Coroutine::getCid()));

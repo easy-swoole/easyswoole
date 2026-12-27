@@ -12,7 +12,8 @@ use EasySwoole\Command\Definition\Option;
 use EasySwoole\Command\Exception\InterruptedException;
 use EasySwoole\Command\Input\Input;
 use EasySwoole\Command\Result\CommandResult;
-use EasySwoole\EasySwoole\Internal\Command\RuntimeClient;
+use EasySwoole\EasySwoole\Ability\Bridge;
+use EasySwoole\EasySwoole\Runtime\BridgeClient;
 use EasySwoole\EasySwoole\Internal\Command\Utility;
 use EasySwoole\EasySwoole\Internal\Deadline;
 use RuntimeException;
@@ -25,11 +26,11 @@ class TaskCommand implements CommandInterface
     private const EPERM = 1;
     private const ESRCH = 3;
 
-    public function __construct(private ?RuntimeClient $runtime = null) {}
+    public function __construct(private ?BridgeClient $runtime = null) {}
 
     public static function createDefinition(): CommandDefinition
     {
-        $definition = CommandDefinition::create('task')->description('EasySwoole Task worker manager');
+        $definition = CommandDefinition::create('task')->description('EasySwoole Task worker manager')->metadata('runtime', false);
         $definition->action(
             ActionDefinition::create('show')
                 ->description('show custom Task worker status')
@@ -57,18 +58,17 @@ class TaskCommand implements CommandInterface
 
     public function execute(Input $input, Console $console): CommandResult
     {
-        $this->runtime ??= new RuntimeClient();
-        $this->runtime->setMode($input->option('mode') ?? 'dev');
+        $runtime = $this->runtime ?? Bridge::getInstance()->client($input->option('mode') ?? 'dev');
         return match ($input->action()) {
-            'show' => $this->show(),
-            'reload' => $this->reload($input, $console),
+            'show' => $this->show($runtime),
+            'reload' => $this->reload($input, $console, $runtime),
         };
     }
 
-    private function show(): CommandResult
+    private function show(BridgeClient $runtime): CommandResult
     {
         $result = new CommandResult();
-        $reply = $this->runtime->call('taskStatus');
+        $reply = $runtime->call('taskStatus');
         if (!$reply->isSuccess()) {
             return CommandResult::failure($reply->message ?? 'cannot query Task status');
         }
@@ -102,16 +102,16 @@ class TaskCommand implements CommandInterface
         return $result;
     }
 
-    private function reload(Input $input, Console $console): CommandResult
+    private function reload(Input $input, Console $console, BridgeClient $runtime): CommandResult
     {
         $signal = $input->option('force') ? SIGKILL : SIGTERM;
         if (!$input->option('rolling')) {
-            $reply = $this->runtime->call('taskReload', ['signal' => $signal]);
+            $reply = $runtime->call('taskReload', ['signal' => $signal]);
             return new CommandResult($reply->isSuccess() ? 0 : 1, $reply->message, $reply->data);
         }
         $completed = [];
         try {
-            $initial = $this->runtime->call('taskStatus');
+            $initial = $runtime->call('taskStatus');
             if (!$initial->isSuccess()) {
                 throw new RuntimeException($initial->message);
             }
@@ -123,16 +123,16 @@ class TaskCommand implements CommandInterface
             foreach ($workers as $index => $worker) {
                 // 每个 Worker 的发送、查询和等待共用一个预算。
                 $deadline = Deadline::after($input->option('timeout'));
-                $reply = $this->runtime->call('taskReload', [
-                    'runId' => $initial->runId, 'rolling' => true, 'index' => $index,
+                $reply = $runtime->call('taskReload', [
+                    'rolling' => true, 'index' => $index,
                     'pid' => $worker['pid'], 'generation' => $worker['generation'], 'signal' => $signal,
-                ], $deadline->remaining());
+                ], $deadline->remaining(), expectedRunId: $initial->runId);
                 if (!$reply->isSuccess()) {
                     throw new RuntimeException($reply->message);
                 }
                 $console->line("Task Worker {$index}: waiting for PID {$worker['pid']} to restart");
                 while (true) {
-                    $status = $this->runtime->call('taskStatus', ['runId' => $initial->runId], $deadline->remaining());
+                    $status = $runtime->call('taskStatus', [], $deadline->remaining(), expectedRunId: $initial->runId);
                     if (!$status->isSuccess()) {
                         throw new RuntimeException($status->message);
                     }

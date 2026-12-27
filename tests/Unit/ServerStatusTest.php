@@ -8,8 +8,9 @@ use EasySwoole\Command\Application;
 use EasySwoole\Command\Event\ExceptionEvent;
 use EasySwoole\Command\Result\CommandResult as Result;
 use EasySwoole\EasySwoole\Ability\CommandRunner;
-use EasySwoole\EasySwoole\Internal\Bridge\Reply;
+use EasySwoole\EasySwoole\Runtime\BridgeReply;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerCommand;
+use EasySwoole\EasySwoole\Internal\Command\Utility;
 use EasySwoole\EasySwoole\Test\Support\RuntimeStub;
 use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -20,7 +21,7 @@ final class ServerStatusTest extends TestCase
 {
     private function execute(mixed $data, string $status = 'ok'): Result
     {
-        $package = new Reply($status, 'Bridge unavailable', $data);
+        $package = new BridgeReply($status, 'Bridge unavailable', $data);
         $command = new ServerCommand(new RuntimeStub([$package]));
         $app = new Application();
         $app->addCommand($command);
@@ -51,6 +52,81 @@ final class ServerStatusTest extends TestCase
         self::assertStringNotContainsString('┌', $result->message);
         self::assertStringNotContainsString('│', $result->message);
         self::assertStringNotContainsString("\033", $result->message);
+    }
+
+    public static function chineseStatusSections(): iterable
+    {
+        yield '环境配置含中文路径' => [[
+            'document_root' => '/srv/站点/public', 'worker_num' => 8,
+            'enable_static_handler' => true, 'request_count' => 10,
+        ], true];
+        yield '运行信息含中文字段和值' => [[
+            '服务名' => '测试服务', 'worker_num' => 8,
+            '状态' => '运行中', 'request_count' => 10,
+        ], false];
+        yield '中文字段比英文字段更宽' => [[
+            '自定义服务站点目录名称' => '/srv/站点/public', 'worker_num' => 8,
+            'mode' => 'dev', 'request_count' => 10,
+        ], true];
+    }
+
+    #[DataProvider('chineseStatusSections')]
+    public function testChineseStatusColumnsAlignByDisplayWidth(array $values, bool $environment): void
+    {
+        $rows = explode(PHP_EOL, Utility::formatStatusSection($values, $environment));
+        self::assertCount(2, $rows);
+        $rightKeys = ['worker_num', 'request_count'];
+        $rightColumns = [];
+        $leftColons = [];
+        $rightColons = [];
+        foreach ($rows as $index => $row) {
+            $right = strpos($row, $rightKeys[$index]);
+            self::assertNotFalse($right);
+            // 按终端显示列比较，不能用字节偏移判断中文对齐。
+            $rightColumns[] = mb_strwidth(substr($row, 0, $right), 'UTF-8');
+            $leftColons[] = mb_strwidth(substr($row, 0, strpos($row, ' : ')), 'UTF-8');
+            $rightColons[] = mb_strwidth(substr($row, 0, strpos($row, ' : ', $right)), 'UTF-8');
+        }
+        self::assertSame($rightColumns[0], $rightColumns[1]);
+        self::assertSame($leftColons[0], $leftColons[1]);
+        self::assertSame($rightColons[0], $rightColons[1]);
+        foreach (array_keys($values) as $key) {
+            self::assertStringContainsString($key, implode(PHP_EOL, $rows));
+        }
+        foreach ($values as $value) {
+            if (is_string($value)) {
+                self::assertStringContainsString($value, implode(PHP_EOL, $rows));
+            }
+        }
+    }
+
+    public static function asciiStatusSections(): iterable
+    {
+        yield '英文环境和独立路径' => [[
+            'main server' => 'SWOOLE_WEB', 'listen address' => '127.0.0.1',
+            'listen port' => 9501, 'daemonize' => false, 'optional' => null,
+            'pid_file' => '/tmp/dev.pid', 'log_file' => '/tmp/dev.log',
+        ], true, implode(PHP_EOL, [
+            '  main server    : SWOOLE_WEB    listen address : 127.0.0.1',
+            '  listen port    : 9501          daemonize      : false',
+            '  optional       : -',
+            '  pid_file       : /tmp/dev.pid',
+            '  log_file       : /tmp/dev.log'
+        ])];
+        yield '英文运行指标和末尾单项' => [[
+            'worker_num' => 8, 'request_count' => 10, 'max_request' => 1000,
+            'reload_async' => true, 'optional' => null,
+        ], false, implode(PHP_EOL, [
+            '  worker_num    : 8       request_count : 10',
+            '  max_request   : 1000    reload_async  : true',
+            '  optional      : -'
+        ])];
+    }
+
+    #[DataProvider('asciiStatusSections')]
+    public function testAsciiStatusOutputRemainsExactlyTheSame(array $values, bool $environment, string $expected): void
+    {
+        self::assertSame($expected, Utility::formatStatusSection($values, $environment));
     }
 
     public function testEmptyRuntimeAndMissingStartTimeAreSupported(): void

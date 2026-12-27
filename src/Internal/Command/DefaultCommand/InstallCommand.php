@@ -19,6 +19,7 @@ class InstallCommand implements CommandInterface
     {
         return CommandDefinition::create('install')
             ->description('EasySwoole framework installation')
+            ->metadata('runtime', false)
             ->option(Option::flag('with-examples', 'generate missing HTTP example files without prompting'));
     }
 
@@ -50,7 +51,6 @@ class InstallCommand implements CommandInterface
         $examples = [
             'App/HttpController/Index.php' => 'Http/Index._php',
             'App/HttpController/Router.php' => 'Http/Router._php',
-            'http-document.php' => 'http-document._php',
         ];
         $resources = [
             'easyswoole.php' => 'easyswoole',
@@ -113,8 +113,9 @@ class InstallCommand implements CommandInterface
         } else {
             $summary[] = 'install EasySwoole Success';
             $summary[] = 'Start server: php easyswoole.php server start';
-            if (is_file(RUNNING_ROOT . '/http-document.php')) {
-                $summary[] = 'Generate documentation: php http-document.php';
+            if (is_dir(RUNNING_ROOT . '/App/HttpController')) {
+                $summary[] = 'Check HTTP declarations: php easyswoole.php http check';
+                $summary[] = 'Generate documentation: php easyswoole.php http build-doc';
             }
         }
 

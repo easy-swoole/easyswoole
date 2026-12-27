@@ -101,19 +101,28 @@ final class InstallCommandTest extends FilesystemTestCase
         self::assertFileExists(RUNNING_ROOT . '/App/HttpController/Router.php');
         self::assertStringContainsString('Kept: App/HttpController/Index.php', $result->message);
         self::assertStringContainsString('Created: App/HttpController/Router.php', $result->message);
-        self::assertFileExists(RUNNING_ROOT . '/http-document.php');
-        self::assertStringContainsString('php http-document.php', $result->message);
-        self::assertStringNotContainsString('http check', $result->message);
+        self::assertFileDoesNotExist(RUNNING_ROOT . '/http-document.php');
+        self::assertStringContainsString('php easyswoole.php http build-doc', $result->message);
+        self::assertStringContainsString('http check', $result->message);
+    }
+
+    public function testExistingProjectDocumentScriptIsNotModified(): void
+    {
+        $path = $this->fixture('runtime/http-document.php', '<?php // 项目自行维护的脚本');
+        $result = $this->application()->dispatch(['install', '--with-examples'], new Console(allowInteraction: false));
+        self::assertSame(0, $result->exitCode);
+        self::assertSame('<?php // 项目自行维护的脚本', file_get_contents($path));
+        self::assertStringNotContainsString('http-document.php', $result->message);
     }
 
     public function testInteractiveInstallUsesConsoleConfirmation(): void
     {
-        $fixture = (object)['interactive' => true, 'inputs' => ['y', 'n', 'n'], 'prompts' => []];
+        $fixture = (object)['interactive' => true, 'inputs' => ['y', 'n'], 'prompts' => []];
         $result = $this->application()->dispatch(['install'], new TestConsole($fixture));
         self::assertSame(0, $result->exitCode);
         self::assertFileExists(RUNNING_ROOT . '/App/HttpController/Index.php');
         self::assertFileDoesNotExist(RUNNING_ROOT . '/App/HttpController/Router.php');
-        self::assertCount(3, $fixture->prompts);
+        self::assertCount(2, $fixture->prompts);
     }
 
     public function testExplicitFalseSkipsExamplesInInteractiveTerminal(): void

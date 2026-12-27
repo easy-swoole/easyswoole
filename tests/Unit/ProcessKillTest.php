@@ -6,7 +6,7 @@ namespace EasySwoole\EasySwoole\Test\Unit;
 
 use EasySwoole\Command\Application;
 use EasySwoole\Command\Console\Console;
-use EasySwoole\EasySwoole\Internal\Bridge\Reply;
+use EasySwoole\EasySwoole\Runtime\BridgeReply;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ProcessCommand;
 use EasySwoole\EasySwoole\Test\Support\RuntimeStub;
 use EasySwoole\EasySwoole\Test\Support\TestConsole;
@@ -25,13 +25,13 @@ final class ProcessKillTest extends TestCase
 
     public function testExplicitFiltersRetainOrSemanticsAndSendSnapshotIdentity(): void
     {
-        $runtime = new RuntimeStub([new Reply(data: $this->rows(), runId: 'original-run'), Reply::success([])]);
+        $runtime = new RuntimeStub([new BridgeReply(data: $this->rows(), runId: 'original-run'), BridgeReply::success([])]);
         $app = new Application();
         $app->addCommand(new ProcessCommand($runtime));
         $result = $app->dispatch(['process', 'kill', '--pid=123', '--name=second', '--force']);
         self::assertSame(0, $result->exitCode);
         self::assertSame('processTerminate', $runtime->calls[1][0]);
-        self::assertSame('original-run', $runtime->calls[1][1]['runId']);
+        self::assertSame('original-run', $runtime->calls[1][3]);
         self::assertSame(SIGKILL, $runtime->calls[1][1]['signal']);
         self::assertSame([
             ['processId' => 'one', 'pid' => 123, 'generation' => 4],
@@ -53,7 +53,7 @@ final class ProcessKillTest extends TestCase
     #[DataProvider('confirmations')]
     public function testInteractiveSelectionOnlySubmitsConfirmedSnapshot(array $answers, bool $confirmed): void
     {
-        $runtime = new RuntimeStub([new Reply(data: $this->rows(), runId: 'selected-run'), Reply::success([])]);
+        $runtime = new RuntimeStub([new BridgeReply(data: $this->rows(), runId: 'selected-run'), BridgeReply::success([])]);
         $fixture = (object)['interactive' => true, 'inputs' => ['2', ...$answers], 'prompts' => []];
         $this->expectOutputRegex('/Select processes to terminate/');
         $app = new Application();
@@ -66,10 +66,9 @@ final class ProcessKillTest extends TestCase
         self::assertCount($confirmed ? 2 : 1, $runtime->calls);
         if ($confirmed) {
             self::assertSame(['processTerminate', [
-                'runId' => 'selected-run',
                 'targets' => [['processId' => 'two', 'pid' => 456, 'generation' => 1]],
                 'signal' => SIGTERM,
-            ], 3.0], $runtime->calls[1]);
+            ], 3.0, 'selected-run'], $runtime->calls[1]);
         } else {
             self::assertSame('process selection cancelled', $result->message);
             self::assertSame([], $result->data);
@@ -78,7 +77,7 @@ final class ProcessKillTest extends TestCase
 
     public function testNoTargetInNoninteractiveModeDoesNotSubmitChanges(): void
     {
-        $runtime = new RuntimeStub([new Reply(data: $this->rows(), runId: 'run')]);
+        $runtime = new RuntimeStub([new BridgeReply(data: $this->rows(), runId: 'run')]);
         $app = new Application();
         $app->addCommand(new ProcessCommand($runtime));
         $result = $app->dispatch(['process', 'kill'], new Console(allowInteraction: false));
@@ -89,7 +88,7 @@ final class ProcessKillTest extends TestCase
     public function testChangedGenerationIsReturnedAsFailureWithPerTargetResult(): void
     {
         $data = [['target' => $this->rows()[0], 'code' => 'error', 'message' => 'process has exited or changed']];
-        $runtime = new RuntimeStub([new Reply(data: $this->rows(), runId: 'run'), Reply::failure('changed', $data)]);
+        $runtime = new RuntimeStub([new BridgeReply(data: $this->rows(), runId: 'run'), BridgeReply::failure('changed', $data)]);
         $app = new Application();
         $app->addCommand(new ProcessCommand($runtime));
         $result = $app->dispatch(['process', 'kill', '--pid=123']);

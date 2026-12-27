@@ -5,13 +5,18 @@ declare(strict_types=1);
 namespace EasySwoole\EasySwoole\Test\Unit;
 
 use EasySwoole\Crontab\JobInterface;
+use EasySwoole\EasySwoole\Ability\Bridge;
 use EasySwoole\EasySwoole\Ability\Crontab;
+use EasySwoole\EasySwoole\Runtime\BridgeReply;
 use EasySwoole\EasySwoole\Ability\ProcessRegistry;
 use EasySwoole\EasySwoole\Ability\TaskManager;
 use EasySwoole\EasySwoole\Internal\Bridge\BaseService;
 use EasySwoole\EasySwoole\Test\Support\FrameworkTestCase;
 use EasySwoole\Task\Config;
+use LogicException;
+use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\{RunTestsInSeparateProcesses, PreserveGlobalState};
+use PHPUnit\Framework\Attributes\DataProvider;
 use Swoole\Server;
 use Throwable;
 
@@ -19,6 +24,37 @@ use Throwable;
 #[PreserveGlobalState(false)]
 final class BaseServiceTest extends FrameworkTestCase
 {
+    private function dispatch(BaseService $service, string $action, array $arguments = []): BridgeReply
+    {
+        $bridge = new Bridge();
+        $service->register($bridge);
+        return $bridge->dispatch($action, $arguments);
+    }
+
+    public function testBuiltInActionsCannotBeReplacedByCustomActions(): void
+    {
+        $service = new BaseService(new ProcessRegistry(), new Server('127.0.0.1', 0, SWOOLE_BASE), new TaskManager(), new Crontab());
+        $bridge = new Bridge();
+        $service->register($bridge);
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Bridge action already registered: processTerminate');
+        $bridge->register('processTerminate', static fn (array $arguments): BridgeReply => BridgeReply::success());
+    }
+
+    public function testCustomActionConflictingWithBuiltInFailsDuringAssembly(): void
+    {
+        $bridge = new Bridge();
+        $bridge->register('processInfo', static fn (array $arguments): BridgeReply => BridgeReply::success('original'));
+        $service = new BaseService(new ProcessRegistry(), new Server('127.0.0.1', 0, SWOOLE_BASE), new TaskManager(), new Crontab());
+        try {
+            $service->register($bridge);
+            self::fail('组装时应报告内置动作名称冲突');
+        } catch (InvalidArgumentException $error) {
+            self::assertSame('Bridge action already registered: processInfo', $error->getMessage());
+        }
+        self::assertSame('original', $bridge->dispatch('processInfo')->data);
+    }
+
     public function testChangedProcessGenerationIsRejectedBeforeSignalling(): void
     {
         $registry = new ProcessRegistry();
@@ -28,11 +64,11 @@ final class BaseServiceTest extends FrameworkTestCase
             public array $signals = [];
             protected function signal(int $pid, int $signal): bool { $this->signals[] = [$pid, $signal]; return true; }
         };
-        $reply = $service->dispatch('processTerminate', ['targets' => [['processId' => 'test.worker', 'pid' => getmypid(), 'generation' => 2]]]);
+        $reply = $this->dispatch($service, 'processTerminate', ['targets' => [['processId' => 'test.worker', 'pid' => getmypid(), 'generation' => 2]]]);
         self::assertFalse($reply->isSuccess());
         self::assertSame([], $service->signals);
         self::assertSame('process has exited or changed', $reply->data[0]['message']);
-        self::assertFalse($service->dispatch('__construct')->isSuccess());
+        self::assertFalse($this->dispatch($service, '__construct')->isSuccess());
     }
 
     public function testBatchCrontabActionsUsePublicMethodsAndKeepPerTargetResults(): void
@@ -47,7 +83,7 @@ final class BaseServiceTest extends FrameworkTestCase
         $cron->register($job);
         $cron->schedulerTable()->set('one', ['taskName' => 'one', 'taskRule' => '* * * * *']);
         $service = new BaseService(new ProcessRegistry(), new Server('127.0.0.1', 0, SWOOLE_BASE), new TaskManager(), $cron);
-        $reply = $service->dispatch('stopCrontabRule', ['taskNames' => ['one', 'missing']]);
+        $reply = $this->dispatch($service, 'stopCrontabRule', ['taskNames' => ['one', 'missing']]);
         self::assertFalse($reply->isSuccess());
         self::assertSame('ok', $reply->data['one']['code']);
         self::assertSame('error', $reply->data['missing']['code']);
@@ -65,7 +101,7 @@ final class BaseServiceTest extends FrameworkTestCase
             public array $signals = [];
             protected function signal(int $pid, int $signal): bool { $this->signals[] = [$pid, $signal]; return true; }
         };
-        $reply = $service->dispatch('processTerminate', ['targets' => [$target]]);
+        $reply = $this->dispatch($service, 'processTerminate', ['targets' => [$target]]);
         self::assertTrue($reply->isSuccess());
         self::assertSame([], $service->signals);
         $service->afterReply($reply);
@@ -87,22 +123,89 @@ final class BaseServiceTest extends FrameworkTestCase
             ['processId' => 'test.TaskWorker.1', 'processGroup' => 'test.TaskWorker', 'pid' => 1002, 'generation' => 2],
             ['processId' => 'other.worker', 'processGroup' => 'other', 'pid' => 1003, 'generation' => 1],
         ];
-        $registry = $this->createStub(ProcessRegistry::class);
-        $registry->method('getProcessInfoList')->willReturn($rows);
-        $registry->method('getProcessInfo')->willReturnCallback(
+        $registry = $this->createMock(ProcessRegistry::class);
+        $registry->expects(self::once())->method('getProcessInfoList')->willReturn($rows);
+        $registry->expects(self::exactly(4))->method('getProcessInfo')->willReturnCallback(
             static fn (string $id) => array_column($rows, null, 'processId')[$id] ?? null);
         $service = new class($registry, new Server('127.0.0.1', 0, SWOOLE_BASE), $task, new Crontab()) extends BaseService {
             public array $signals = [];
             protected function signal(int $pid, int $signal): bool { $this->signals[] = [$pid, $signal]; return true; }
         };
-        self::assertTrue($service->dispatch('taskReload', ['rolling' => true, 'index' => 0, 'pid' => 1001, 'generation' => 1])->isSuccess());
-        $reply = $service->dispatch('taskReload', ['signal' => SIGKILL]);
+        self::assertTrue($this->dispatch($service, 'taskReload', ['rolling' => true, 'index' => 0, 'pid' => 1001, 'generation' => 1])->isSuccess());
+        $reply = $this->dispatch($service, 'taskReload', ['signal' => SIGKILL]);
         self::assertTrue($reply->isSuccess());
         self::assertCount(2, $reply->data);
         self::assertSame([[1001, SIGTERM], [1001, SIGKILL], [1002, SIGKILL]], $service->signals);
     }
 
-    public function testSingleTaskReloadRejectsChangedGeneration(): void
+    public function testRollingTaskReloadQueriesOnlyTheSelectedWorker(): void
+    {
+        $config = new Config();
+        $config->setServerName('test');
+        $task = $this->createMock(TaskManager::class);
+        $task->method('getConfig')->willReturn($config);
+        $task->expects(self::never())->method('status');
+        $target = ['processId' => 'test.TaskWorker.1', 'processGroup' => 'test.TaskWorker', 'pid' => 1002, 'generation' => 4];
+        $registry = $this->createMock(ProcessRegistry::class);
+        $registry->expects(self::never())->method('getProcessInfoList');
+        // 先查询组归属，再由通用终止流程核对请求中的 PID 和代次。
+        $registry->expects(self::exactly(2))->method('getProcessInfo')->with('test.TaskWorker.1')->willReturn($target);
+        $service = new class($registry, new Server('127.0.0.1', 0, SWOOLE_BASE), $task, new Crontab()) extends BaseService {
+            public array $signals = [];
+            protected function signal(int $pid, int $signal): bool
+            {
+                $this->signals[] = [$pid, $signal];
+                return true;
+            }
+        };
+        $reply = $this->dispatch($service, 'taskReload', [
+            'rolling' => true, 'index' => 1, 'pid' => 1002, 'generation' => 4, 'signal' => SIGKILL,
+        ]);
+        self::assertTrue($reply->isSuccess());
+        self::assertSame([[1002, SIGKILL]], $service->signals);
+        self::assertCount(1, $reply->data);
+        self::assertSame('test.TaskWorker.1', $reply->data[0]['processId']);
+    }
+
+    public static function unavailableRollingTargets(): iterable
+    {
+        yield '目标不存在' => [null];
+        yield '同名进程属于其他组' => [[
+            'processId' => 'test.TaskWorker.0', 'processGroup' => 'other', 'pid' => 1001, 'generation' => 1,
+        ]];
+    }
+
+    #[DataProvider('unavailableRollingTargets')]
+    public function testRollingTaskReloadKeepsMissingAndWrongGroupTargetsUnchanged(?array $target): void
+    {
+        $config = new Config();
+        $config->setServerName('test');
+        $task = $this->createMock(TaskManager::class);
+        $task->method('getConfig')->willReturn($config);
+        $task->expects(self::never())->method('status');
+        $registry = $this->createMock(ProcessRegistry::class);
+        $registry->expects(self::never())->method('getProcessInfoList');
+        $registry->expects(self::once())->method('getProcessInfo')->with('test.TaskWorker.0')->willReturn($target);
+        $service = new class($registry, new Server('127.0.0.1', 0, SWOOLE_BASE), $task, new Crontab()) extends BaseService {
+            protected function signal(int $pid, int $signal): bool
+            {
+                throw new LogicException('缺失或组归属不匹配的目标不应收到信号');
+            }
+        };
+        $reply = $this->dispatch($service, 'taskReload', ['rolling' => true, 'index' => 0, 'pid' => 1001, 'generation' => 1]);
+        self::assertFalse($reply->isSuccess());
+        self::assertSame('No Task processes found for the requested target', $reply->message);
+        self::assertSame([], $reply->data);
+    }
+
+    public static function staleTaskIdentities(): iterable
+    {
+        yield 'PID 已变更' => [2147483647, 1];
+        yield '代次已变更' => [null, 2];
+    }
+
+    #[DataProvider('staleTaskIdentities')]
+    public function testSingleTaskReloadRejectsChangedIdentity(?int $pid, int $generation): void
     {
         $config = new Config();
         $config->setServerName('test');
@@ -115,8 +218,8 @@ final class BaseServiceTest extends FrameworkTestCase
             public array $signals = [];
             protected function signal(int $pid, int $signal): bool { $this->signals[] = [$pid, $signal]; return true; }
         };
-        $reply = $service->dispatch('taskReload', [
-            'rolling' => true, 'index' => 0, 'pid' => getmypid(), 'generation' => 2,
+        $reply = $this->dispatch($service, 'taskReload', [
+            'rolling' => true, 'index' => 0, 'pid' => $pid ?? getmypid(), 'generation' => $generation,
         ]);
         self::assertFalse($reply->isSuccess());
         self::assertSame([], $service->signals);
@@ -129,7 +232,7 @@ final class BaseServiceTest extends FrameworkTestCase
         $task->method('getConfig')->willReturn(new Config());
         $task->expects(self::never())->method('status');
         $service = new BaseService(new ProcessRegistry(), new Server('127.0.0.1', 0, SWOOLE_BASE), $task, new Crontab());
-        $reply = $service->dispatch('taskReload');
+        $reply = $this->dispatch($service, 'taskReload');
         self::assertFalse($reply->isSuccess());
         self::assertSame([], $reply->data);
     }

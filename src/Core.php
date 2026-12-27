@@ -11,13 +11,14 @@ namespace EasySwoole\EasySwoole;
 
 use EasySwoole\Component\Container\Di;
 use EasySwoole\Component\Singleton;
+use EasySwoole\EasySwoole\Ability\Bridge;
 use EasySwoole\EasySwoole\Ability\Crontab;
 use EasySwoole\EasySwoole\Ability\ProcessRegistry;
 use EasySwoole\EasySwoole\Ability\TaskManager;
 use EasySwoole\EasySwoole\AbstractInterface\Log\LoggerInterface;
 use EasySwoole\EasySwoole\AbstractInterface\Log\TriggerLocation;
 use EasySwoole\EasySwoole\Internal\Bridge\BaseService;
-use EasySwoole\EasySwoole\Internal\Bridge\Bridge;
+use EasySwoole\EasySwoole\Internal\Bridge\BridgeProcess;
 use EasySwoole\EasySwoole\Internal\Http\Dispatcher;
 use EasySwoole\EasySwoole\Runtime\EventRegister;
 use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
@@ -29,7 +30,6 @@ use EasySwoole\Process\ProcessReporter;
 use InvalidArgumentException;
 use Phar;
 use RuntimeException;
-use Swoole\Coroutine;
 use Swoole\Http\Request as SwooleRequest;
 use Swoole\Http\Response as SwooleResponse;
 use Swoole\Server;
@@ -64,9 +64,9 @@ class Core
 
     protected string $runMode = 'dev';
     private ?RuntimeInstance $runtimeInstance = null;
-    private ?Bridge $bridge = null;
+    private ?BridgeProcess $bridge = null;
 
-    function __construct()
+    public function __construct()
     {
         defined('SWOOLE_VERSION') or define('SWOOLE_VERSION', intval(phpversion('swoole')));
         defined('IN_PHAR') or define('IN_PHAR', extension_loaded('phar') && boolval(Phar::running(false)));
@@ -86,7 +86,7 @@ class Core
         require_once $eventFile;
     }
 
-    function runMode(string|null $mode = null): string
+    public function runMode(string|null $mode = null): string
     {
         if (!empty($mode)) {
             $this->runMode = $mode;
@@ -94,7 +94,7 @@ class Core
         return $this->runMode;
     }
 
-    function initialize(string|null $mode = null): static
+    public function initialize(string|null $mode = null): static
     {
         if(empty($mode) && empty($this->runMode)) {
             $mode = 'dev';
@@ -113,7 +113,7 @@ class Core
         return $this;
     }
 
-    function createServer(): static
+    public function createServer(): static
     {
         $conf = Config::getInstance()->getConf('MAIN_SERVER');
         if (array_key_exists('task_worker_num', $conf['SETTING'])) {
@@ -139,7 +139,7 @@ class Core
         return $this;
     }
 
-    function start(): void
+    public function start(): void
     {
         //给主进程也命名
         $serverName = Config::getInstance()->getConf('SERVER_NAME');
@@ -312,15 +312,22 @@ class Core
 
         if (in_array($serverType, [EASYSWOOLE_WEB_SERVER, EASYSWOOLE_WEB_SOCKET_SERVER], true)
             && !$register->get(EventRegister::onRequest)) {
-            $request = function (SwooleRequest $nativeRequest, SwooleResponse $nativeResponse): void {
-                // 每次请求独立准备对象和钩子，不缓存请求处理器或异常状态。
+            $register->set(EventRegister::onRequest, function (SwooleRequest $nativeRequest, SwooleResponse $nativeResponse): void {
+                // 钩子在启动阶段注册，每个 Worker 首次请求时缓存，运行期间不再读取 DI。
+                static $hooks = null;
                 try {
                     $request = new Request($nativeRequest);
                     $response = new Response($nativeResponse);
-                    $di = Di::getInstance();
-                    $onRequest = $di->get(SysConst::HTTP_GLOBAL_ON_REQUEST);
-                    $afterRequest = $di->get(SysConst::HTTP_GLOBAL_AFTER_REQUEST);
-                    $exceptionHandler = $di->get(SysConst::HTTP_EXCEPTION_HANDLER);
+                    if ($hooks === null) {
+                        $di = Di::getInstance();
+                        $hooks = [
+                            $di->get(SysConst::HTTP_GLOBAL_ON_REQUEST),
+                            $di->get(SysConst::HTTP_GLOBAL_AFTER_REQUEST),
+                            $di->get(SysConst::HTTP_EXCEPTION_HANDLER),
+                        ];
+                    }
+                    // 按值取出，异常处理器的停用状态只影响本次请求。
+                    [$onRequest, $afterRequest, $exceptionHandler] = $hooks;
                 } catch (Throwable $error) {
                     Trigger::getInstance()->throwable($error);
                     return;
@@ -350,19 +357,6 @@ class Core
                     } catch (Throwable $error) {
                         Trigger::getInstance()->throwable($error);
                     }
-                }
-            };
-            $register->set(EventRegister::onRequest, $request);
-            $register->add(EventRegister::onWorkerStart, static function () use ($register, $request): void {
-                // 用户 set(request) 接管后，不初始化已不再使用的默认 Dispatcher。
-                if (!in_array($request, $register->get(EventRegister::onRequest) ?? [], true)) {
-                    return;
-                }
-                $dispatcher = Dispatcher::getInstance();
-                if (Coroutine::getCid() >= 0) {
-                    $dispatcher->initialize();
-                } else {
-                    Coroutine::create($dispatcher->initialize(...));
                 }
             });
         }
@@ -408,8 +402,10 @@ class Core
         $crontab = Crontab::getInstance();
         $task->attachRegistry($registry);
         $crontab->attachRegistry($registry);
-        $this->bridge = new Bridge($this->runtimeInstance,
-            new BaseService($registry, ServerManager::getInstance()->getSwooleServer(), $task, $crontab));
+        $bridge = Bridge::getInstance();
+        $service = new BaseService($registry, ServerManager::getInstance()->getSwooleServer(), $task, $crontab);
+        $service->register($bridge);
+        $this->bridge = new BridgeProcess($this->runtimeInstance, $service, $bridge);
         $registry->addProcess($this->bridge);
         $registry->attachToServer(ServerManager::getInstance()->getSwooleServer());
     }
