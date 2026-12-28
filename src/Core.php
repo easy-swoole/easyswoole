@@ -19,6 +19,7 @@ use EasySwoole\EasySwoole\AbstractInterface\Log\LoggerInterface;
 use EasySwoole\EasySwoole\AbstractInterface\Log\TriggerLocation;
 use EasySwoole\EasySwoole\Internal\Bridge\BaseService;
 use EasySwoole\EasySwoole\Internal\Bridge\BridgeProcess;
+use EasySwoole\EasySwoole\Internal\Command\Utility;
 use EasySwoole\EasySwoole\Internal\Http\Dispatcher;
 use EasySwoole\EasySwoole\Runtime\EventRegister;
 use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
@@ -68,6 +69,7 @@ class Core
 
     public function __construct()
     {
+        Utility::opCacheClear();
         defined('SWOOLE_VERSION') or define('SWOOLE_VERSION', intval(phpversion('swoole')));
         defined('IN_PHAR') or define('IN_PHAR', extension_loaded('phar') && boolval(Phar::running(false)));
         defined('RUNNING_ROOT') or define('RUNNING_ROOT', realpath(getcwd()));

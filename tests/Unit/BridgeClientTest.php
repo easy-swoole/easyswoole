@@ -110,6 +110,14 @@ final class BridgeClientTest extends FrameworkTestCase
         self::assertNotSame($current, $bridge->client('produce'));
     }
 
+    public function testExplicitModeRejectsNonArrayConfiguration(): void
+    {
+        $file = $this->fixture('runtime/produce.php', '<?php return false;');
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage("Invalid configuration file: {$file}");
+        Bridge::getInstance()->client('produce');
+    }
+
     public function testBusinessRunIdIsPreservedAndExpectedRunIdIsCheckedSeparately(): void
     {
         $instance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'dev');

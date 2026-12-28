@@ -80,8 +80,7 @@ final class ServerControlServiceTest extends TestCase
         $file = tempnam(sys_get_temp_dir(), 'es-posix-');
         file_put_contents($file, '123');
         try {
-            $this->expectExceptionMessage('stop server fail for pid:123, try [php easyswoole.php server stop --force] again');
-            $service->stop($file, timeout: .1);
+            self::assertSame(['pid' => 123, 'stopped' => false], $service->stop($file, timeout: .1));
         } finally {
             self::assertSame('123', file_get_contents($file));
             unlink($file);
@@ -118,7 +117,7 @@ final class ServerControlServiceTest extends TestCase
         };
         $file = tempnam(sys_get_temp_dir(), 'es-cli-'); file_put_contents($file, '123');
         try {
-            self::assertSame(123, $service->stop($file));
+            self::assertSame(['pid' => 123, 'stopped' => true], $service->stop($file));
             self::assertSame([[123, 0], [123, SIGTERM], [123, 0]], $service->signals);
             self::assertSame('123', file_get_contents($file));
             $this->expectExceptionMessage('pid :123 not exist');

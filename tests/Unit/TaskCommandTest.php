@@ -96,6 +96,28 @@ final class TaskCommandTest extends TestCase
         self::assertStringContainsString('State draining', $result->message);
     }
 
+    public function testTaskShowRendersCountersWithoutConvertingTheSnapshot(): void
+    {
+        $rows = [2 => ['pid' => 123, 'accepting' => 1, 'running' => 0, 'success' => '12', 'fail' => '0']];
+        $app = new Application();
+        $app->addCommand(new TaskCommand(new RuntimeStub([BridgeReply::success($rows)])));
+        $result = $app->dispatch(['task', 'show']);
+
+        self::assertSame(0, $result->exitCode);
+        self::assertStringContainsString('[2] PID 123   State accepting', $result->message);
+        self::assertStringContainsString('Running 0   Success 12   Fail 0', $result->message);
+        self::assertSame($rows, $result->data);
+    }
+
+    public function testTaskShowRejectsNonArrayStatus(): void
+    {
+        $app = new Application();
+        $app->addCommand(new TaskCommand(new RuntimeStub([BridgeReply::success('invalid')])));
+        $result = $app->dispatch(['task', 'show']);
+        self::assertSame(1, $result->exitCode);
+        self::assertSame('invalid Task status', $result->message);
+    }
+
     public function testRollingReloadUsesOriginalRunAndGenerationAndWaitsForReplacement(): void
     {
         $runtime = new RuntimeStub([

@@ -11,6 +11,7 @@ use EasySwoole\EasySwoole\Test\Support\FilesystemTestCase;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
+use PHPUnit\Framework\Attributes\TestWith;
 use ReflectionClass;
 use ReflectionProperty;
 use RuntimeException;
@@ -43,22 +44,30 @@ final class ServerManagerTest extends FilesystemTestCase
         self::assertNull($manager->getSwooleServer('unknown'));
     }
 
-    #[RunInSeparateProcess]
-    #[PreserveGlobalState(false)]
-    public function testNativeStartFailureReleasesInstanceLock(): void
+    #[TestWith([true, null])]
+    #[TestWith([false, 'Failed to start Swoole server'])]
+    #[TestWith([null, 'native start failed'])]
+    public function testNativeStartResetsStateAndReleasesInstanceLock(?bool $result, ?string $expectedError): void
     {
-        $server = new class('127.0.0.1', 0, SWOOLE_PROCESS) extends WebSocketServer {
-            public function start(): bool { throw new RuntimeException('native start failed'); }
-        };
         $manager = new ServerManager();
-        (new ReflectionProperty(ServerManager::class, 'swooleServer'))->setValue($manager, $server);
         $instance = new RuntimeInstance($this->directory, 'dev');
         $instance->acquire();
         $manager->setRuntimeInstance($instance);
+        $server = $this->createMock(Server::class);
+        $server->expects(self::once())->method('start')->willReturnCallback(static function () use ($manager, $instance, $result): bool {
+            self::assertTrue($manager->isStart());
+            self::assertTrue($instance->isOccupied());
+            return $result ?? throw new RuntimeException('native start failed');
+        });
+        (new ReflectionProperty(ServerManager::class, 'swooleServer'))->setValue($manager, $server);
+        if ($expectedError !== null) {
+            $this->expectException(RuntimeException::class);
+            $this->expectExceptionMessage($expectedError);
+        }
         try {
-            $this->expectExceptionMessage('native start failed');
             $manager->start();
         } finally {
+            self::assertFalse($manager->isStart());
             self::assertFalse($instance->isOccupied());
         }
     }

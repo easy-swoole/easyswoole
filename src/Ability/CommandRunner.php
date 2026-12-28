@@ -13,7 +13,6 @@ use EasySwoole\Command\Exception\InputException;
 use EasySwoole\Component\Singleton;
 use EasySwoole\EasySwoole\Core;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommandProvider;
-use EasySwoole\EasySwoole\Internal\Command\Utility;
 
 /** 公开命令入口，注册组件 Provider 并装配框架内置命令。 */
 class CommandRunner extends Application
@@ -31,7 +30,6 @@ class CommandRunner extends Application
             $action = $definition->actionDefinition($input->action());
             // 普通命令默认初始化，组或 action 可显式跳过；帮助与校验已由组件先处理。
             if ($action?->meta('runtime') ?? $definition->meta('runtime') ?? true) {
-                Utility::opCacheClear();
                 $this->initializeRuntime($input->option('mode') ?? 'dev');
             }
             if (!($action?->meta('watch') ?? $definition->meta('watch')) || !$input->provided('watch')) {

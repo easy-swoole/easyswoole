@@ -53,47 +53,30 @@ class ProcessCommand implements CommandInterface
     public function execute(Input $input, Console $console): CommandResult
     {
         $runtime = $this->runtime ?? Bridge::getInstance()->client();
-        return match ($input->action()) {
-            'show' => $this->show($runtime),
-            'kill' => $this->kill($input, $console, $runtime),
-        };
-    }
-
-    private function processList(BridgeClient $runtime): BridgeReply
-    {
-        $reply = $runtime->call('processInfo');
-        if (!$reply->isSuccess()) {
-            return $reply;
-        }
-        if (!is_array($reply->data)) {
-            throw new UnexpectedValueException('invalid process list returned by Bridge');
-        }
-        foreach ($reply->data as $row) {
-            if (!is_array($row) || !is_string($row['processId'] ?? null)
-                || !is_int($row['pid'] ?? null) || $row['pid'] <= 0 || !is_int($row['generation'] ?? null)
-                || !is_string($row['processName'] ?? null) || !is_string($row['processGroup'] ?? null)) {
-                throw new UnexpectedValueException('invalid process list returned by Bridge');
-            }
-        }
-        return $reply;
-    }
-
-    private function show(BridgeClient $runtime): CommandResult
-    {
-        $reply = $this->processList($runtime);
-        if (!$reply->isSuccess()) {
-            return CommandResult::failure($reply->message);
-        }
-        return CommandResult::success($this->formatProcessList($reply->data), $reply->data);
-    }
-
-    private function kill(Input $input, Console $console, BridgeClient $runtime): CommandResult
-    {
-        $snapshot = $this->processList($runtime);
+        $snapshot = $runtime->call('processInfo');
         if (!$snapshot->isSuccess()) {
             return CommandResult::failure($snapshot->message);
         }
+        if (!is_array($snapshot->data)) {
+            throw new UnexpectedValueException('invalid process list returned by Bridge');
+        }
+
+        return match ($input->action()) {
+            'show' => CommandResult::success($this->formatProcessList($snapshot->data), $snapshot->data),
+            'kill' => $this->kill($input, $console, $runtime, $snapshot),
+        };
+    }
+
+    private function kill(Input $input, Console $console, BridgeClient $runtime, BridgeReply $snapshot): CommandResult
+    {
         $rows = $snapshot->data;
+        // 选择前检查进程身份，发送信号前由 Bridge 与当前登记信息再次核对。
+        foreach ($rows as $row) {
+            if (!is_string($row['processId'] ?? null) || !is_int($row['pid'] ?? null)
+                || $row['pid'] <= 0 || !is_int($row['generation'] ?? null)) {
+                throw new UnexpectedValueException('invalid process list returned by Bridge');
+            }
+        }
         $pid = $input->option('pid');
         $group = $input->option('group');
         $name = $input->option('name');
@@ -147,16 +130,25 @@ class ProcessCommand implements CommandInterface
         foreach ($rows as $row) {
             $groups[$row['processGroup']][] = $row;
         }
+        // 同一帧共用当前时间。进程阻塞期间，最近一次已上报的延迟不会更新。
+        $now = (int) (microtime(true) * 1000);
         $lines = ['Processes (total: ' . count($rows) . ')'];
         foreach ($groups as $group => $members) {
             $lines[] = "\n" . preg_replace('/[\x00-\x1f\x7f]/', '?', $group) . ' (' . count($members) . ')';
             foreach ($members as $row) {
                 $lines[] = '  ' . $this->processLabel($row);
                 $lines[] = '    ' . $this->processDetails($row);
-                $lines[] = '    Heartbeat ' . Utility::formatMilliseconds($row['lastHeartbeatAt'] ?? null)
-                    . '   Delay ' . ($row['lastHeartbeatDelayMs'] ?? '-') . 'ms'
-                    . '   Max delay ' . ($row['maxHeartbeatDelayMs'] ?? '-') . 'ms'
+                $heartbeatAt = $row['lastHeartbeatAt'] ?? null;
+                $age = $heartbeatAt > 0 ? max(0, $now - $heartbeatAt) . 'ms' : '-';
+                $lines[] = '    Heartbeat ' . Utility::formatMilliseconds($heartbeatAt)
+                    . '   Heartbeat age ' . $age
                     . '   Reporter ' . (isset($row['shutdownAt']) ? 'stopped' : 'active');
+                $lastDelay = isset($row['lastHeartbeatDelayMs']) ? $row['lastHeartbeatDelayMs'] . 'ms' : '-';
+                $maxDelay = isset($row['maxHeartbeatDelayMs']) ? $row['maxHeartbeatDelayMs'] . 'ms' : '-';
+                if (isset($row['maxHeartbeatDelayAt'])) {
+                    $maxDelay .= ' at ' . Utility::formatMilliseconds($row['maxHeartbeatDelayAt']);
+                }
+                $lines[] = "    Last delay {$lastDelay}   Max delay {$maxDelay}";
             }
         }
         return implode(PHP_EOL, $lines);

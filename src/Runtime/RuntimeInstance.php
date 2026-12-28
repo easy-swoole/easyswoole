@@ -38,7 +38,8 @@ final class RuntimeInstance
         if (!is_dir($directory) && !mkdir($directory, 0700, true) && !is_dir($directory)) {
             throw new RuntimeException('cannot create runtime directory');
         }
-        $handle = fopen($this->lockPath, 'c');
+        // fork 时保留实例锁，exec 外部程序时自动关闭该描述符。
+        $handle = fopen($this->lockPath, 'ce');
         if ($handle === false) {
             throw new RuntimeException('cannot open instance lock for mode ' . $this->mode);
         }

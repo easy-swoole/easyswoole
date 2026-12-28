@@ -11,6 +11,7 @@ use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ProcessCommand;
 use EasySwoole\EasySwoole\Test\Support\RuntimeStub;
 use EasySwoole\EasySwoole\Test\Support\TestConsole;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 final class ProcessKillTest extends TestCase
@@ -37,6 +38,24 @@ final class ProcessKillTest extends TestCase
             ['processId' => 'one', 'pid' => 123, 'generation' => 4],
             ['processId' => 'two', 'pid' => 456, 'generation' => 1],
         ], $runtime->calls[1][1]['targets']);
+    }
+
+    #[TestWith(['processId', null])]
+    #[TestWith(['pid', 0])]
+    #[TestWith(['pid', '123'])]
+    #[TestWith(['generation', null])]
+    public function testInvalidIdentityPreventsTerminationRequest(string $field, mixed $value): void
+    {
+        $rows = $this->rows();
+        $rows[0][$field] = $value;
+        $runtime = new RuntimeStub([new BridgeReply(data: $rows, runId: 'original-run')]);
+        $app = new Application();
+        $app->addCommand(new ProcessCommand($runtime));
+        $result = $app->dispatch(['process', 'kill', '--name=first', '--force']);
+
+        self::assertSame(1, $result->exitCode);
+        self::assertSame('invalid process list returned by Bridge', $result->message);
+        self::assertSame([['processInfo', [], 3.0, null]], $runtime->calls);
     }
 
     public static function confirmations(): iterable

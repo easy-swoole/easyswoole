@@ -3,6 +3,7 @@
 use Composer\Autoload\ClassLoader;
 use EasySwoole\Command\Console\Console;
 use EasySwoole\EasySwoole\Ability\CommandRunner;
+use EasySwoole\EasySwoole\Internal\Command\Utility;
 
 $pharFile = extension_loaded('phar') ? Phar::running(false) : '';
 defined('IN_PHAR') or define('IN_PHAR', $pharFile !== '');
@@ -29,6 +30,8 @@ defined('EASYSWOOLE_WEB_SERVER') or define('EASYSWOOLE_WEB_SERVER', 2);
 defined('EASYSWOOLE_WEB_SOCKET_SERVER') or define('EASYSWOOLE_WEB_SOCKET_SERVER', 3);
 
 require_once $autoload;
+Utility::opCacheClear();
+
 if (EASYSWOOLE_ROOT !== RUNNING_ROOT && is_dir(EASYSWOOLE_ROOT . '/App')) {
     $loader = new ClassLoader();
     $loader->setPsr4('App\\', EASYSWOOLE_ROOT . '/App');

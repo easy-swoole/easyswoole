@@ -67,7 +67,6 @@ class TaskCommand implements CommandInterface
 
     private function show(BridgeClient $runtime): CommandResult
     {
-        $result = new CommandResult();
         $reply = $runtime->call('taskStatus');
         if (!$reply->isSuccess()) {
             return CommandResult::failure($reply->message ?? 'cannot query Task status');
@@ -76,17 +75,6 @@ class TaskCommand implements CommandInterface
         if (!is_array($rows)) {
             throw new UnexpectedValueException('invalid Task status');
         }
-        foreach ($rows as $row) {
-            foreach (['pid', 'accepting', 'running', 'success', 'fail'] as $field) {
-                if (!is_array($row) || !isset($row[$field]) || !is_int($row[$field]) || $row[$field] < 0) {
-                    throw new UnexpectedValueException('invalid Task status');
-                }
-            }
-            if ($row['pid'] === 0 || !in_array($row['accepting'], [0, 1], true)) {
-                throw new UnexpectedValueException('invalid Task status');
-            }
-        }
-        $result->data = $rows;
         $lines = ['Task workers (total: ' . count($rows) . ')'];
         if (!$rows) {
             $lines[] = '  No Task workers available.';
@@ -98,8 +86,7 @@ class TaskCommand implements CommandInterface
             $lines[] = "    Running {$row['running']}   Success {$row['success']}   Fail {$row['fail']}";
             $lines[] = '    processUpTime ' . Utility::formatTime($row['startUpTime'] ?? null);
         }
-        $result->message = implode(PHP_EOL, $lines);
-        return $result;
+        return CommandResult::success(implode(PHP_EOL, $lines), $rows);
     }
 
     private function reload(Input $input, Console $console, BridgeClient $runtime): CommandResult

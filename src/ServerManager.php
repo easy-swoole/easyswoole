@@ -13,6 +13,7 @@ use EasySwoole\Component\Singleton;
 use EasySwoole\EasySwoole\Runtime\EventRegister;
 use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 use InvalidArgumentException;
+use RuntimeException;
 use Swoole\Http\Server as HttpServer;
 use Swoole\Server;
 use Swoole\Server\Port;
@@ -119,8 +120,11 @@ class ServerManager
             }
             $this->isStart = true;
             $this->daemonize = !empty($this->getSwooleServer()->setting['daemonize']);
-            $this->getSwooleServer()->start();
+            if (!$this->getSwooleServer()->start()) {
+                throw new RuntimeException('Failed to start Swoole server');
+            }
         } finally {
+            $this->isStart = false;
             // Swoole 在 onShutdown 返回后才删除 PID 文件，期间仍需阻止新实例启动。
             $this->runtimeInstance?->release();
         }

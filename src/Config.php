@@ -102,7 +102,7 @@ class Config
     }
 
     /**
-     * 载入自定义配置文件夹里的所有配置文件
+     * 递归载入目录中扩展名为 .php 的配置文件
      * @param string $dirPath 配置文件夹
      * @param bool $merge 是否将内容合并入主配置
      */
@@ -112,7 +112,7 @@ class Config
             $files = [];
             $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dirPath, FilesystemIterator::SKIP_DOTS));
             foreach ($iterator as $file) {
-                if ($file->isFile()) {
+                if ($file->isFile() && $file->getExtension() === 'php') {
                     $files[] = $file->getPathname();
                 }
             }
@@ -154,7 +154,10 @@ class Config
                 throw new RuntimeException("can not load config file {$mode}.php");
             }
         }
-        return $this->loadFile($file);
+        if (!$this->loadFile($file)) {
+            throw new RuntimeException("Invalid configuration file: {$file}");
+        }
+        return true;
     }
 
     /** 启动与管理入口共用目录约定，读取本身不创建目录。 */

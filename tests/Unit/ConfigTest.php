@@ -80,6 +80,19 @@ final class ConfigTest extends FilesystemTestCase
         self::assertEquals(['server' => ['host' => 'localhost', 'port' => 9501]], $config->toArray());
     }
 
+    public function testDirectoryIgnoresNonPhpFilesWithoutOutput(): void
+    {
+        mkdir($this->directory . '/nested');
+        $this->fixture('database.php', '<?php return ["host" => "current"];');
+        $this->fixture('database.php.bak', '<?php return ["host" => "backup"];');
+        $this->fixture('nested/extra.ini', "host=other\n");
+
+        $this->expectOutputString('');
+        $config = new Config();
+        self::assertTrue($config->loadDir($this->directory));
+        self::assertSame('current', $config->getConf('host'));
+    }
+
     public function testMergeRecursesAndReplacesValuesWithoutConvertingThemToArrays(): void
     {
         $config = new Config();

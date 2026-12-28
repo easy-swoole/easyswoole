@@ -6,7 +6,10 @@ namespace EasySwoole\EasySwoole\Test\Unit;
 
 use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 use EasySwoole\EasySwoole\Test\Support\FilesystemTestCase;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use RuntimeException;
+use Swoole\Process;
 use UnexpectedValueException;
 
 final class RuntimeInstanceTest extends FilesystemTestCase
@@ -27,6 +30,32 @@ final class RuntimeInstanceTest extends FilesystemTestCase
         self::assertFalse($second->isOccupied());
         $second->acquire();
         $second->release();
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testInstanceLockSurvivesForkButNotExec(): void
+    {
+        $instance = new RuntimeInstance($this->directory, 'dev');
+        $instance->acquire();
+        $child = new Process(static function (Process $child): void {
+            if ($child->read() === 'exec') {
+                // 外部程序就绪后等待退出通知，避免因程序退出而误判锁已释放。
+                $child->exec(PHP_BINARY, ['-r', 'echo "ready"; fgets(STDIN);']);
+            }
+        }, true, SOCK_STREAM);
+        self::assertGreaterThan(0, $child->start());
+        try {
+            $instance->release();
+            self::assertTrue($instance->isOccupied(), 'fork 后子进程应继续持锁');
+            $child->setTimeout(3);
+            $child->write('exec');
+            self::assertSame('ready', $child->read());
+            self::assertFalse($instance->isOccupied(), 'exec 后外部程序不应持有实例锁');
+        } finally {
+            $child->write("done\n");
+            Process::wait();
+        }
     }
 
     public function testOccupancyProbeDoesNotCreateMissingFiles(): void

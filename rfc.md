@@ -55,6 +55,8 @@ Core::getInstance()->initialize($mode)->createServer()->start();
 
 ### 运行文件统一放在 TEMP_DIR
 
+应用显式配置 `TEMP_DIR`、`LOG.dir`、`MAIN_SERVER.SETTING.pid_file` 或 `MAIN_SERVER.SETTING.log_file` 时，**必须使用绝对路径**。守护进程和管理命令的工作目录可能不同，同一相对路径可能指向不同的文件。调用者负责保证路径正确，框架不校验或转换相对路径。
+
 同一 `TEMP_DIR` 和模式只允许一个活实例。`createServer()` 取得唯一的实例锁，`ServerManager::start()` 等原生 `start()` 返回后再关闭锁句柄。用户的 `onShutdown` 回调执行期间，旧实例仍持有锁。
 
 默认 `onStart` 发布运行描述，记录实际 PID 文件和 Bridge Socket 路径。默认 `onShutdown` 按 `runId` 清理本次描述。BASE 模式下这两个事件可能在不同进程执行。PID 文件由 Swoole 创建和删除，CLI 仅读取。强杀后可以保留现场，最后一个持锁进程退出后即可直接执行 `server start`。

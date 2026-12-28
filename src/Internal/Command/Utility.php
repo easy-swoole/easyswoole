@@ -81,8 +81,15 @@ LOGO;
         return $displayItem;
     }
 
-    public static function opCacheClear()
+    /** CLI 入口和直接启动 Core 共用，同一次启动只清理一次。 */
+    public static function opCacheClear(): void
     {
+        static $cleared = false;
+        if ($cleared) {
+            return;
+        }
+        $cleared = true;
+
         if (function_exists('apc_clear_cache')) {
             apc_clear_cache();
         }

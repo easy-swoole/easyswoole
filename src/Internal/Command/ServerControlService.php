@@ -12,7 +12,8 @@ class ServerControlService
     private const EPERM = 1;
     private const ESRCH = 3;
 
-    public function stop(string $pidFile, float $timeout = 15): int
+    /** @return array{pid: int, stopped: bool} */
+    public function stop(string $pidFile, float $timeout = 15): array
     {
         $pid = $this->readPid($pidFile);
         if (!$this->processExists($pid)) {
@@ -24,10 +25,10 @@ class ServerControlService
         $deadline = $this->now() + $timeout;
         do {
             if (!$this->processExists($pid)) {
-                return $pid;
+                return ['pid' => $pid, 'stopped' => true];
             }
             if ($this->now() >= $deadline) {
-                throw new RuntimeException("stop server fail for pid:{$pid}, try [php easyswoole.php server stop --force] again");
+                return ['pid' => $pid, 'stopped' => false];
             }
             $this->pause();
         } while (true);

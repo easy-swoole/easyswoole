@@ -126,26 +126,33 @@ class ServerCommand implements CommandInterface
             return CommandResult::success("reload signal sent to PID {$pid} for native Swoole Workers only at " . date('Y-m-d H:i:s'));
         }
 
+        // 重启时，停止服务和等待实例锁释放共用一次时间预算。
         $timeout = $input->option('timeout');
-        if ($input->action() === 'stop') {
-            if ($force) {
-                return $this->forceStop($description, Deadline::after($timeout));
-            }
-            $pid = $this->server->stop($description['pidFile'], $timeout);
-            return CommandResult::success("server stop for pid {$pid} at " . date('Y-m-d H:i:s'));
-        }
-
-        // 先停止，再等待全部继承实例锁的进程退出，共用一次时间预算。
-        $deadline = Deadline::after($timeout);
+        $restart = $input->action() === 'restart';
+        $deadline = ($restart || $force) ? Deadline::after($timeout) : null;
         if ($force) {
             $result = $this->forceStop($description, $deadline);
-            if ($result->exitCode !== 0) {
+            if (!$restart || $result->exitCode !== 0) {
                 return $result;
             }
             $console->line($result->message);
             $pid = $description['masterPid'];
         } else {
-            $pid = $this->server->stop($description['pidFile'], $deadline->remaining());
+            ['pid' => $pid, 'stopped' => $stopped] = $this->server->stop(
+                $description['pidFile'],
+                $deadline?->remaining() ?? $timeout
+            );
+            if (!$stopped) {
+                $command = 'php easyswoole.php server stop --force';
+                if ($input->provided('mode')) {
+                    $modeArg = preg_match('/\A[a-zA-Z0-9_.-]+\z/', $mode) ? $mode : escapeshellarg($mode);
+                    $command .= ' --mode=' . $modeArg;
+                }
+                return CommandResult::failure("stop server fail for pid:{$pid}, try [{$command}] again");
+            }
+            if (!$restart) {
+                return CommandResult::success("server stop for pid {$pid} at " . date('Y-m-d H:i:s'));
+            }
         }
         $instance->acquire($deadline->remaining());
         $instance->release();

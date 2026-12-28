@@ -36,6 +36,55 @@ final class CommandBootstrapTest extends FilesystemTestCase
         yield '项目入口模板' => ['src/Resource/easyswoole'];
     }
 
+    public function testEntryClearsCachesOnceBeforeLoadingApplicationFiles(): void
+    {
+        $this->createComposerProxy();
+        mkdir($this->directory . '/App/HttpController', 0700, true);
+        $autoload = var_export(dirname(__DIR__, 2) . '/vendor/autoload.php', true);
+        // 在独立进程中记录清理顺序，测试不依赖本机的 APC 或 OPcache 配置。
+        $this->fixture('vendor/autoload.php', str_replace('AUTOLOAD_FILE', $autoload, <<<'PHP'
+            <?php
+            namespace EasySwoole\EasySwoole\Internal\Command;
+            function function_exists(string $name): bool {
+                return \function_exists(__NAMESPACE__ . '\\' . $name) || \function_exists($name);
+            }
+            function apc_clear_cache(): void { file_put_contents('order', 'apc ', FILE_APPEND); }
+            function opcache_reset(): void { file_put_contents('order', 'opcache ', FILE_APPEND); }
+            return require AUTOLOAD_FILE;
+            PHP));
+        $this->fixture('bootstrap.php', '<?php file_put_contents("order", "bootstrap ", FILE_APPEND);');
+        $this->fixture('EasySwooleEvent.php', <<<'PHP'
+            <?php
+            namespace EasySwoole\EasySwoole;
+            file_put_contents('order', 'event ', FILE_APPEND);
+            class EasySwooleEvent {
+                public static function initialize(): void {}
+            }
+            PHP);
+        $this->fixture('dev.php', '<?php return [];');
+        $this->fixture('direct.php', <<<'PHP'
+            <?php
+            use EasySwoole\EasySwoole\Core;
+            require __DIR__ . '/vendor/autoload.php';
+            Core::getInstance()->initialize();
+            PHP);
+
+        foreach ([
+            [['vendor/bin/easyswoole.php', '--help'], 'apc opcache bootstrap'],
+            [['vendor/bin/easyswoole.php', 'http', 'check'], 'apc opcache bootstrap event'],
+            [['direct.php'], 'apc opcache event'],
+        ] as [$arguments, $expected]) {
+            $order = $this->fixture('order', '');
+            $process = proc_open([PHP_BINARY, ...$arguments],
+                [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, $this->directory);
+            self::assertIsResource($process);
+            $output = stream_get_contents($pipes[1]);
+            fclose($pipes[1]);
+            self::assertSame(0, proc_close($process), $output);
+            self::assertSame($expected, trim(file_get_contents($order)), implode(' ', $arguments));
+        }
+    }
+
     public function testDirectCoreWithoutPharKeepsOrdinaryRoots(): void
     {
         $this->fixture('EasySwooleEvent.php', '<?php');
