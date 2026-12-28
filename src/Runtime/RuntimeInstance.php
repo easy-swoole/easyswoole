@@ -14,8 +14,9 @@ use Throwable;
 /** TEMP_DIR 下的实例占用和定位文件，不读取项目配置或判断组件就绪。 */
 final class RuntimeInstance
 {
-    public const PROTOCOL_VERSION = 1;
+    public const PROTOCOL_VERSION = 2;
     public readonly string $runId;
+    private readonly string $lockPath;
     private mixed $occupancy = null;
 
     public function __construct(public readonly string $tempDir, public readonly string $mode)
@@ -24,6 +25,7 @@ final class RuntimeInstance
             throw new InvalidArgumentException('invalid run mode');
         }
         $this->runId = bin2hex(random_bytes(16));
+        $this->lockPath = dirname($this->path()) . '/' . $mode . '.instance.lock';
     }
 
     public function path(): string { return rtrim($this->tempDir, '/') . '/.easyswoole/' . $this->mode . '.json'; }
@@ -32,11 +34,11 @@ final class RuntimeInstance
     public function acquire(float $timeout = 0): void
     {
         $deadline = $timeout === 0.0 ? null : Deadline::after($timeout);
-        $directory = dirname($this->path());
+        $directory = dirname($this->lockPath);
         if (!is_dir($directory) && !mkdir($directory, 0700, true) && !is_dir($directory)) {
             throw new RuntimeException('cannot create runtime directory');
         }
-        $handle = fopen($directory . '/' . $this->mode . '.instance.lock', 'c');
+        $handle = fopen($this->lockPath, 'c');
         if ($handle === false) {
             throw new RuntimeException('cannot open instance lock for mode ' . $this->mode);
         }
@@ -62,6 +64,26 @@ final class RuntimeInstance
         $this->occupancy = $handle;
     }
 
+    /** 管理命令只读探测。只有锁冲突才能说明实例仍被占用。 */
+    public function isOccupied(): bool
+    {
+        $handle = @fopen($this->lockPath, 'r');
+        if ($handle === false) {
+            throw new RuntimeException('cannot open instance lock for mode ' . $this->mode);
+        }
+        try {
+            if (flock($handle, LOCK_SH | LOCK_NB, $wouldBlock)) {
+                return false;
+            }
+            if (!$wouldBlock) {
+                throw new RuntimeException('cannot check instance lock for mode ' . $this->mode);
+            }
+            return true;
+        } finally {
+            fclose($handle);
+        }
+    }
+
     public function release(): void
     {
         if (is_resource($this->occupancy)) {
@@ -75,36 +97,33 @@ final class RuntimeInstance
         if (($description['masterPid'] ?? null) !== getmypid()) {
             throw new LogicException('only the master can publish runtime information');
         }
-        $this->locked(function () use ($description): void {
-            $temporary = tempnam(dirname($this->path()), '.runtime-');
-            if ($temporary === false) {
-                throw new RuntimeException('cannot create runtime information');
+        // 发布和清理均在实例独占期间执行。只读客户端通过原子替换取得完整描述。
+        $temporary = tempnam(dirname($this->path()), '.runtime-');
+        if ($temporary === false) {
+            throw new RuntimeException('cannot create runtime information');
+        }
+        try {
+            $data = ['runId' => $this->runId, 'protocolVersion' => self::PROTOCOL_VERSION] + $description;
+            if (file_put_contents($temporary, json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)) === false
+                || !chmod($temporary, 0600) || !rename($temporary, $this->path())) {
+                throw new RuntimeException('cannot publish runtime information');
             }
-            try {
-                $data = ['runId' => $this->runId, 'protocolVersion' => self::PROTOCOL_VERSION] + $description;
-                if (file_put_contents($temporary, json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)) === false
-                    || !chmod($temporary, 0600) || !rename($temporary, $this->path())) {
-                    throw new RuntimeException('cannot publish runtime information');
-                }
-            } finally {
-                if (is_file($temporary)) {
-                    unlink($temporary);
-                }
+        } finally {
+            if (is_file($temporary)) {
+                unlink($temporary);
             }
-        });
+        }
     }
 
     public function cleanup(): void
     {
-        $this->locked(function (): void {
-            if (!is_file($this->path())) {
-                return;
-            }
-            $current = $this->read();
-            if ($current['runId'] === $this->runId && $current['masterPid'] === getmypid()) {
-                unlink($this->path());
-            }
-        });
+        if (!is_file($this->path())) {
+            return;
+        }
+        // BASE 模式的 onStart 和 onShutdown 可能在不同进程中执行。
+        if ($this->read()['runId'] === $this->runId) {
+            unlink($this->path());
+        }
     }
 
     public function read(): array
@@ -124,21 +143,5 @@ final class RuntimeInstance
             throw new UnexpectedValueException('unsupported runtime information');
         }
         return $description;
-    }
-
-    private function locked(callable $operation): void
-    {
-        $lock = fopen(dirname($this->path()) . '/' . $this->mode . '.lock', 'c');
-        if ($lock === false) {
-            throw new RuntimeException('cannot open runtime information lock');
-        }
-        try {
-            if (!flock($lock, LOCK_EX)) {
-                throw new RuntimeException('cannot lock runtime information');
-            }
-            $operation();
-        } finally {
-            fclose($lock);
-        }
     }
 }

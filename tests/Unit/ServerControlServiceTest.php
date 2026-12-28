@@ -105,7 +105,7 @@ final class ServerControlServiceTest extends TestCase
         } finally { unlink($file); }
     }
 
-    public function testForcedStopSendsKillAndRemovesPidFileAfterExit(): void
+    public function testStopLeavesPidFileToSwooleEvenWhenProcessHasExited(): void
     {
         $service = new class extends ServerControlService {
             public array $signals = [];
@@ -118,10 +118,53 @@ final class ServerControlServiceTest extends TestCase
         };
         $file = tempnam(sys_get_temp_dir(), 'es-cli-'); file_put_contents($file, '123');
         try {
-            self::assertSame(123, $service->stop($file, true));
-            self::assertSame([[123, 0], [123, SIGKILL], [123, 0]], $service->signals);
-            self::assertFileDoesNotExist($file);
-        } finally { if (is_file($file)) { unlink($file); } }
+            self::assertSame(123, $service->stop($file));
+            self::assertSame([[123, 0], [123, SIGTERM], [123, 0]], $service->signals);
+            self::assertSame('123', file_get_contents($file));
+            $this->expectExceptionMessage('pid :123 not exist');
+            $service->stop($file);
+        } finally {
+            self::assertSame('123', file_get_contents($file));
+            unlink($file);
+        }
+    }
+
+    public function testForceStopUsesSnapshotOrderAndContinuesAfterSignalFailures(): void
+    {
+        $service = new class extends ServerControlService {
+            public array $signals = [];
+            private int $error = 0;
+            protected function signal(int $pid, int $signal): bool
+            {
+                $this->signals[] = [$pid, $signal];
+                $this->error = match ($pid) { 30 => 1, 40 => 3, default => 0 };
+                return $this->error === 0;
+            }
+            protected function signalError(): int { return $this->error; }
+        };
+        $results = $service->forceStop(['masterPid' => 10, 'managerPid' => 20, 'processes' => [
+            ['pid' => 30], ['pid' => 40], ['pid' => 20],
+        ]]);
+        self::assertSame([[20, SIGKILL], [30, SIGKILL], [40, SIGKILL], [10, SIGKILL]], $service->signals);
+        self::assertSame([
+            ['pid' => 20, 'signal' => SIGKILL, 'code' => 'ok', 'message' => 'SIGKILL sent'],
+            ['pid' => 30, 'signal' => SIGKILL, 'code' => 'error', 'message' => 'cannot send SIGKILL: ' . posix_strerror(1)],
+            ['pid' => 40, 'signal' => SIGKILL, 'code' => 'ok', 'message' => 'process already exited'],
+            ['pid' => 10, 'signal' => SIGKILL, 'code' => 'ok', 'message' => 'SIGKILL sent'],
+        ], $results);
+    }
+
+    public function testForceStopSkipsAbsentManagerAndNeverSignalsZeroOrNegativePids(): void
+    {
+        $service = new class extends ServerControlService {
+            public array $signals = [];
+            protected function signal(int $pid, int $signal): bool { $this->signals[] = [$pid, $signal]; return true; }
+        };
+        $result = $service->forceStop(['masterPid' => 10, 'managerPid' => 0, 'processes' => [
+            ['pid' => 0], ['pid' => -1], ['pid' => 10],
+        ]]);
+        self::assertSame([[10, SIGKILL]], $service->signals);
+        self::assertCount(1, $result);
     }
 
     public static function serverProbeErrors(): iterable

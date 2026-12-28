@@ -34,6 +34,12 @@ class BaseService
                 'env' => Utility::generateEnv(Config::getInstance(), Core::getInstance()->runMode()),
                 'runtime' => $this->server->stats(),
             ]),
+            // 仅返回本次强杀快照，master/manager 不加入日常登记或心跳监管。
+            'serverProcessInfo' => fn (array $arguments): BridgeReply => BridgeReply::success([
+                'masterPid' => $this->server->getMasterPid(),
+                'managerPid' => $this->server->getManagerPid(),
+                'processes' => $this->registry->getProcessInfoList(),
+            ]),
             'processInfo' => fn (array $arguments): BridgeReply => BridgeReply::success($this->registry->getProcessInfoList()),
             'processTerminate' => fn (array $arguments): BridgeReply => $this->terminate($arguments['targets'] ?? [], $arguments['signal'] ?? SIGTERM),
             'taskStatus' => fn (array $arguments): BridgeReply => BridgeReply::success($this->taskStatus()),

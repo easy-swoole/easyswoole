@@ -7,6 +7,7 @@ namespace EasySwoole\EasySwoole\Test\Unit;
 use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 use EasySwoole\EasySwoole\Test\Support\FilesystemTestCase;
 use RuntimeException;
+use UnexpectedValueException;
 
 final class RuntimeInstanceTest extends FilesystemTestCase
 {
@@ -15,6 +16,7 @@ final class RuntimeInstanceTest extends FilesystemTestCase
         $first = new RuntimeInstance($this->directory, 'dev');
         $second = new RuntimeInstance($this->directory, 'dev');
         $first->acquire();
+        self::assertTrue($second->isOccupied());
         try {
             $second->acquire();
             self::fail('duplicate instance must be rejected');
@@ -22,8 +24,21 @@ final class RuntimeInstanceTest extends FilesystemTestCase
             self::assertStringContainsString('already running', $error->getMessage());
         }
         $first->release();
+        self::assertFalse($second->isOccupied());
         $second->acquire();
         $second->release();
+    }
+
+    public function testOccupancyProbeDoesNotCreateMissingFiles(): void
+    {
+        $instance = new RuntimeInstance($this->directory, 'dev');
+        try {
+            $this->expectException(RuntimeException::class);
+            $this->expectExceptionMessage('cannot open instance lock for mode dev');
+            $instance->isOccupied();
+        } finally {
+            self::assertDirectoryDoesNotExist(dirname($instance->path()));
+        }
     }
 
     public function testWaitingForOccupancyTimesOutAndCanBeRetriedAfterRelease(): void
@@ -68,8 +83,9 @@ final class RuntimeInstanceTest extends FilesystemTestCase
             $deadline = microtime(true) + 3;
             while (!is_file($this->directory . '/ready') && microtime(true) < $deadline) { usleep(1000); }
             self::assertFileExists($this->directory . '/ready');
-            $this->fixture('release', 'yes');
             $next = new RuntimeInstance($this->directory, 'dev');
+            self::assertTrue($next->isOccupied());
+            $this->fixture('release', 'yes');
             $next->acquire(1);
             try {
                 self::assertFileExists($this->directory . '/released');
@@ -80,6 +96,24 @@ final class RuntimeInstanceTest extends FilesystemTestCase
             if (proc_get_status($process)['running']) { proc_terminate($process, SIGKILL); }
             fclose($pipes[1]);
             proc_close($process);
+        }
+    }
+
+    public function testSerializedProtocolVersionIsPublishedAndOldJsonProtocolIsRejected(): void
+    {
+        $instance = new RuntimeInstance($this->directory, 'dev');
+        $instance->acquire();
+        try {
+            $instance->publish(['masterPid' => getmypid(), 'socketPath' => '/tmp/test.sock', 'pidFile' => '/tmp/test.pid']);
+            $description = $instance->read();
+            self::assertSame(2, $description['protocolVersion']);
+            $description['protocolVersion'] = 1;
+            file_put_contents($instance->path(), json_encode($description, JSON_THROW_ON_ERROR));
+            $this->expectException(UnexpectedValueException::class);
+            $this->expectExceptionMessage('unsupported runtime information');
+            $instance->read();
+        } finally {
+            $instance->release();
         }
     }
 
@@ -94,6 +128,8 @@ final class RuntimeInstanceTest extends FilesystemTestCase
         self::assertFileExists($current->path());
         $current->cleanup();
         self::assertFileDoesNotExist($current->path());
+        self::assertFileDoesNotExist(dirname($current->path()) . '/dev.lock');
+        self::assertTrue($current->isOccupied());
         $current->release();
     }
 }

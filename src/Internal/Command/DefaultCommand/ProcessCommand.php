@@ -21,13 +21,11 @@ use UnexpectedValueException;
 /** 进程组命令负责展示与目标选择，运行侧核对身份并发送信号。 */
 class ProcessCommand implements CommandInterface
 {
-    private ?Input $runtimeInput = null;
-
     public function __construct(private ?BridgeClient $runtime = null) {}
 
     public static function createDefinition(): CommandDefinition
     {
-        $definition = CommandDefinition::create('process')->description('EasySwoole process manager')->metadata('runtime', false);
+        $definition = CommandDefinition::create('process')->description('EasySwoole process manager');
         $definition->action(
             ActionDefinition::create('show')
                 ->description('show EasySwoole process list')
@@ -54,12 +52,7 @@ class ProcessCommand implements CommandInterface
 
     public function execute(Input $input, Console $console): CommandResult
     {
-        // 同一次 watch 复用定位结果；下一次分发（包括相同模式）重新读取配置。
-        if ($this->runtime === null || ($this->runtimeInput !== null && $this->runtimeInput !== $input)) {
-            $this->runtime = Bridge::getInstance()->client($input->option('mode') ?? 'dev');
-            $this->runtimeInput = $input;
-        }
-        $runtime = $this->runtime;
+        $runtime = $this->runtime ?? Bridge::getInstance()->client();
         return match ($input->action()) {
             'show' => $this->show($runtime),
             'kill' => $this->kill($input, $console, $runtime),

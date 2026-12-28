@@ -88,6 +88,49 @@ final class InstallCommandTest extends FilesystemTestCase
         self::assertSame('App/', $composer['autoload']['psr-4']['App\\']);
     }
 
+    public function testAddingAppMappingPreservesJsonObjectsAndLists(): void
+    {
+        $path = $this->fixture('runtime/composer.json', <<<'JSON'
+            {
+                "require": {},
+                "extra": {"options": {}, "items": [], "codes": {"0": "zero"}},
+                "autoload": {"psr-4": {"Lib\\": ["src/", "lib/"]}}
+            }
+            JSON);
+        $result = $this->application()->dispatch(['install'], new Console(allowInteraction: false));
+        self::assertSame(0, $result->exitCode, $result->message);
+
+        $composer = json_decode(file_get_contents($path), flags: JSON_THROW_ON_ERROR);
+        self::assertIsObject($composer->require);
+        self::assertIsObject($composer->extra->options);
+        self::assertSame([], $composer->extra->items);
+        self::assertIsObject($composer->extra->codes);
+        self::assertSame('zero', $composer->extra->codes->{'0'});
+        self::assertSame(['src/', 'lib/'], $composer->autoload->{'psr-4'}->{'Lib\\'});
+        self::assertSame('App/', $composer->autoload->{'psr-4'}->{'App\\'});
+    }
+
+    public function testExistingAppMappingLeavesManifestUntouched(): void
+    {
+        $manifest = <<<'JSON'
+            {"autoload":{"psr-4":{"App\\":"custom/"}},"extra":{}}
+            JSON;
+        $path = $this->fixture('runtime/composer.json', $manifest);
+        $result = $this->application()->dispatch(['install'], new Console(allowInteraction: false));
+        self::assertSame(0, $result->exitCode, $result->message);
+        self::assertSame($manifest, file_get_contents($path));
+    }
+
+    public function testArrayManifestFailsBeforeWritingProjectFiles(): void
+    {
+        $path = $this->fixture('runtime/composer.json', '[]');
+        $result = $this->application()->dispatch(['install'], new Console(allowInteraction: false));
+        self::assertSame(1, $result->exitCode);
+        self::assertSame('composer.json must contain a JSON object', $result->message);
+        self::assertSame('[]', file_get_contents($path));
+        self::assertSame(['.', '..', 'composer.json'], scandir(RUNNING_ROOT));
+    }
+
     public function testExplicitExamplesFillMissingFilesAndKeepExistingController(): void
     {
         mkdir(RUNNING_ROOT . '/App/HttpController', 0700, true);

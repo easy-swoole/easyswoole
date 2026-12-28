@@ -10,18 +10,18 @@ use RuntimeException;
 use Swoole\Coroutine\Socket;
 use UnexpectedValueException;
 
-/** 四字节长度头加 JSON，完整收发共用单调时钟预算。 */
+/** 四字节网络字节序长度头加 PHP 序列化数据，完整收发共用单调时钟预算。 */
 final class Protocol
 {
     public const MAX_BYTES = 4 * 1024 * 1024;
 
     public static function send(Socket $socket, array $data, Deadline $deadline, int $maxBytes = self::MAX_BYTES): void
     {
-        $json = json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        if (strlen($json) > $maxBytes) {
+        $payload = serialize($data);
+        if (strlen($payload) > $maxBytes) {
             throw new LengthException('Bridge packet is too large');
         }
-        $packet = pack('N', strlen($json)) . $json;
+        $packet = pack('N', strlen($payload)) . $payload;
         if ($socket->sendAll($packet, $deadline->remaining()) !== strlen($packet)) {
             throw new RuntimeException('cannot send complete Bridge packet: ' . $socket->errMsg);
         }
@@ -37,11 +37,12 @@ final class Protocol
         if ($length <= 0 || $length > $maxBytes) {
             throw new LengthException('invalid Bridge packet length');
         }
-        $json = $socket->recvAll($length, $deadline->remaining());
-        if ($json === false || strlen($json) !== $length) {
+        $payload = $socket->recvAll($length, $deadline->remaining());
+        if ($payload === false || strlen($payload) !== $length) {
             throw new RuntimeException('incomplete Bridge packet');
         }
-        $data = json_decode($json, true, flags: JSON_THROW_ON_ERROR);
+        // Bridge 只传普通数据，不还原客户端或服务端提供的对象实例。
+        $data = @unserialize($payload, ['allowed_classes' => false]);
         if (!is_array($data)) {
             throw new UnexpectedValueException('invalid Bridge packet');
         }

@@ -11,6 +11,7 @@ use EasySwoole\Command\Definition\Option;
 use EasySwoole\Command\Input\Input;
 use EasySwoole\Command\Result\CommandResult;
 use RuntimeException;
+use stdClass;
 
 /** 独立安装命令，项目资源生成后按既有规则保留或覆盖。 */
 class InstallCommand implements CommandInterface
@@ -38,13 +39,16 @@ class InstallCommand implements CommandInterface
         if ($manifest === false) {
             return CommandResult::failure('cannot read composer.json');
         }
-        $composer = json_decode($manifest, true, flags: JSON_THROW_ON_ERROR);
-        if (!is_array($composer)) {
+        // 使用对象模式，避免补写映射时将空对象或连续数字键的对象转成数组。
+        $composer = json_decode($manifest, flags: JSON_THROW_ON_ERROR);
+        if (!is_object($composer)) {
             return CommandResult::failure('composer.json must contain a JSON object');
         }
         $updatedManifest = null;
-        if (!isset($composer['autoload']['psr-4']['App\\'])) {
-            $composer['autoload']['psr-4']['App\\'] = 'App/';
+        if (!isset($composer->autoload->{'psr-4'}->{'App\\'})) {
+            $composer->autoload ??= new stdClass();
+            $composer->autoload->{'psr-4'} ??= new stdClass();
+            $composer->autoload->{'psr-4'}->{'App\\'} = 'App/';
             $updatedManifest = json_encode($composer, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . PHP_EOL;
         }
 

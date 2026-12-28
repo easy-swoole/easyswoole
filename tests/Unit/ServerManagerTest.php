@@ -6,16 +6,19 @@ namespace EasySwoole\EasySwoole\Test\Unit;
 
 use EasySwoole\EasySwoole\ServerManager;
 use EasySwoole\EasySwoole\Runtime\EventRegister;
+use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
+use EasySwoole\EasySwoole\Test\Support\FilesystemTestCase;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
-use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use ReflectionProperty;
+use RuntimeException;
 use stdClass;
+use Swoole\Server;
 use Swoole\WebSocket\Server as WebSocketServer;
 
-final class ServerManagerTest extends TestCase
+final class ServerManagerTest extends FilesystemTestCase
 {
     #[RunInSeparateProcess]
     #[PreserveGlobalState(false)]
@@ -38,6 +41,26 @@ final class ServerManagerTest extends TestCase
         self::assertSame($manager->getEventRegister(), $manager->getEventRegister());
         self::assertNull($manager->getEventRegister('unknown'));
         self::assertNull($manager->getSwooleServer('unknown'));
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testNativeStartFailureReleasesInstanceLock(): void
+    {
+        $server = new class('127.0.0.1', 0, SWOOLE_PROCESS) extends WebSocketServer {
+            public function start(): bool { throw new RuntimeException('native start failed'); }
+        };
+        $manager = new ServerManager();
+        (new ReflectionProperty(ServerManager::class, 'swooleServer'))->setValue($manager, $server);
+        $instance = new RuntimeInstance($this->directory, 'dev');
+        $instance->acquire();
+        $manager->setRuntimeInstance($instance);
+        try {
+            $this->expectExceptionMessage('native start failed');
+            $manager->start();
+        } finally {
+            self::assertFalse($instance->isOccupied());
+        }
     }
 
     #[RunInSeparateProcess]
@@ -84,6 +107,38 @@ final class ServerManagerTest extends TestCase
             $expected[] = [$event, 'second', [$server, $payload, 7]];
         }
         self::assertSame($expected, $calls);
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testNamedListenersKeepTheirOwnPortsAndEventRegisters(): void
+    {
+        $server = new class('127.0.0.1', 0, SWOOLE_PROCESS) extends Server {
+            public function start(): bool { return true; }
+        };
+        $manager = new ServerManager();
+        (new ReflectionProperty(ServerManager::class, 'swooleServer'))->setValue($manager, $server);
+        $main = $manager->getEventRegister();
+        $rpc = $manager->addServer('rpc', 0, SWOOLE_TCP, '127.0.0.1');
+        $rpcPort = $manager->getSwooleServer('rpc');
+        $metrics = $manager->addServer('metrics', 0, SWOOLE_TCP, '127.0.0.1');
+        $metricsPort = $manager->getSwooleServer('metrics');
+
+        self::assertSame($server, $manager->getSwooleServer());
+        self::assertSame($main, $manager->getEventRegister());
+        self::assertSame($rpc, $manager->getEventRegister('rpc'));
+        self::assertSame($metrics, $manager->getEventRegister('metrics'));
+        self::assertSame($rpcPort, $manager->getSwooleServer('rpc'));
+        self::assertNotSame($rpcPort, $metricsPort);
+
+        // 两个附属端口监听同一事件，按相反顺序触发，确认回调没有串到其他端口。
+        $calls = [];
+        $rpc->set(EventRegister::onReceive, static function () use (&$calls): void { $calls[] = 'rpc'; });
+        $metrics->set(EventRegister::onReceive, static function () use (&$calls): void { $calls[] = 'metrics'; });
+        $manager->start();
+        $metricsPort->getCallback(EventRegister::onReceive)();
+        $rpcPort->getCallback(EventRegister::onReceive)();
+        self::assertSame(['metrics', 'rpc'], $calls);
     }
 
     #[RunInSeparateProcess]

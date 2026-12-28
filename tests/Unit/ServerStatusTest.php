@@ -54,6 +54,30 @@ final class ServerStatusTest extends TestCase
         self::assertStringNotContainsString("\033", $result->message);
     }
 
+    public static function binaryStatusValues(): iterable
+    {
+        yield '二进制 EOF' => ['package_eof', "\xAA\x55", '0xAA55', true];
+        yield '换行 EOF' => ['package_eof', "\r\n", '0x0D0A', true];
+        yield '含 NUL 的 EOF' => ['package_eof', "\0END", '0x00454E44', true];
+        yield '其他非 UTF-8 配置' => ['binary_option', "\xFF\xFE", '0xFFFE', true];
+        yield '其他含 NUL 的字符串' => ['binary_option', "a\0b", '0x610062', true];
+        yield '运行数据中的二进制字符串' => ['binary_metric', "\xAA\0", '0xAA00', false];
+    }
+
+    #[DataProvider('binaryStatusValues')]
+    public function testBinaryIsFormattedOnlyForDisplayAndRawDataIsUnchanged(string $key, string $value, string $hex, bool $environment): void
+    {
+        $data = ['env' => ['service' => '中文服务'], 'runtime' => ['worker_num' => 1]];
+        $data[$environment ? 'env' : 'runtime'][$key] = $value;
+        $result = $this->execute($data);
+        self::assertSame(0, $result->exitCode);
+        self::assertSame($data, $result->data);
+        self::assertStringContainsString($key . ' : ' . $hex, $result->message);
+        self::assertStringContainsString('中文服务', $result->message);
+        self::assertTrue(mb_check_encoding($result->message, 'UTF-8'));
+        self::assertStringNotContainsString("\0", $result->message);
+    }
+
     public static function chineseStatusSections(): iterable
     {
         yield '环境配置含中文路径' => [[

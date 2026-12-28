@@ -22,6 +22,7 @@ use LogicException;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\{RunTestsInSeparateProcesses, PreserveGlobalState};
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
 use Swoole\Server;
 use Throwable;
 
@@ -74,6 +75,55 @@ final class BaseServiceTest extends FrameworkTestCase
         self::assertSame($expectedUser, $result->data['env']['user']);
         self::assertMatchesRegularExpression('/user +: ' . preg_quote($expectedUser, '/') . '(?:\s|$)/', $result->message);
         self::assertSame($settings, $config->getConf('MAIN_SERVER.SETTING'));
+    }
+
+    public function testStatusKeepsBinarySettingsAndDescribesClosuresWithoutMutatingConfiguration(): void
+    {
+        Core::getInstance();
+        define('EASYSWOOLE_LOG_DIR', $this->directory . '/log');
+        $dispatch = static fn (): int => 0;
+        $length = static fn (): int => 8;
+        $settings = ['package_eof' => "\xAA\x55\0", 'dispatch_func' => $dispatch, 'package_length_func' => $length];
+        $config = FrameworkConfig::getInstance();
+        $config->load(['MAIN_SERVER' => ['SERVER_TYPE' => EASYSWOOLE_SERVER,
+            'LISTEN_ADDRESS' => '127.0.0.1', 'PORT' => 9501, 'SETTING' => $settings]]);
+        $server = $this->createMock(Server::class);
+        $server->expects(self::once())->method('stats')->willReturn(['worker_num' => 1]);
+        $service = new BaseService(new ProcessRegistry(), $server, new TaskManager(), new Crontab());
+        $reply = $this->dispatch($service, 'serverStatus');
+        self::assertTrue($reply->isSuccess());
+        self::assertSame("\xAA\x55\0", $reply->data['env']['package_eof']);
+        self::assertSame('Closure', $reply->data['env']['dispatch_func']);
+        self::assertSame('Closure', $reply->data['env']['package_length_func']);
+        self::assertSame($settings, $config->getConf('MAIN_SERVER.SETTING'));
+        self::assertSame($dispatch, $config->getConf('MAIN_SERVER.SETTING.dispatch_func'));
+        self::assertSame($reply->data, unserialize(serialize($reply->data), ['allowed_classes' => false]));
+
+        $app = new Application();
+        $app->addCommand(new ServerCommand(new RuntimeStub([$reply])));
+        $result = $app->dispatch(['server', 'status']);
+        self::assertSame(0, $result->exitCode);
+        self::assertSame($reply->data, $result->data);
+        self::assertMatchesRegularExpression('/package_eof +: 0xAA5500/', $result->message);
+        self::assertMatchesRegularExpression('/dispatch_func +: Closure/', $result->message);
+        self::assertSame($settings, $config->getConf('MAIN_SERVER.SETTING'));
+    }
+
+    public function testServerProcessSnapshotReadsSwooleIdentityWithoutRegisteringOrSignalling(): void
+    {
+        $rows = ['worker' => ['processId' => 'worker', 'pid' => 303, 'generation' => 2]];
+        $registry = $this->createMock(ProcessRegistry::class);
+        $registry->expects(self::once())->method('getProcessInfoList')->willReturn($rows);
+        $registry->expects(self::never())->method('registerCurrent');
+        $server = $this->createMock(Server::class);
+        $server->expects(self::once())->method('getMasterPid')->willReturn(101);
+        $server->expects(self::once())->method('getManagerPid')->willReturn(202);
+        $service = new class($registry, $server, new TaskManager(), new Crontab()) extends BaseService {
+            protected function signal(int $pid, int $signal): bool { TestCase::fail('快照查询不能发送信号'); }
+        };
+        $reply = $this->dispatch($service, 'serverProcessInfo');
+        self::assertTrue($reply->isSuccess());
+        self::assertSame(['masterPid' => 101, 'managerPid' => 202, 'processes' => $rows], $reply->data);
     }
 
     public function testCustomActionConflictingWithBuiltInFailsDuringAssembly(): void

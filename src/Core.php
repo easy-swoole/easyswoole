@@ -96,19 +96,11 @@ class Core
 
     public function initialize(string|null $mode = null): static
     {
-        if(empty($mode) && empty($this->runMode)) {
-            $mode = 'dev';
-        }
-
         $this->runMode($mode);
-        //先加载配置文件
         $this->loadEnv();
-        //临时文件和Log目录初始化
-        $this->sysDirectoryInit();
-        // 在用户 initialize 前准备全局共享注册器。
-        ProcessRegistry::getInstance();
         EasySwooleEvent::initialize();
-        //注册错误回调
+        // 应用可以在 initialize 中调整目录，返回后再确定常量和默认文件路径。
+        $this->sysDirectoryInit();
         $this->registerErrorHandler();
         return $this;
     }
@@ -125,13 +117,15 @@ class Core
         $this->runtimeInstance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, $this->runMode);
         $this->runtimeInstance->acquire();
         try {
-            ServerManager::getInstance()->createSwooleServer(
+            $manager = ServerManager::getInstance();
+            $manager->createSwooleServer(
                 $conf['PORT'], $conf['SERVER_TYPE'], $conf['LISTEN_ADDRESS'], $conf['SETTING'], $conf['RUN_MODEL'], $conf['SOCK_TYPE']
             );
             // 默认事件先注册，应用在 mainServerCreate 中可用 set 完整接管。
             $this->registerDefaultCallBack($conf['SERVER_TYPE']);
-            EasySwooleEvent::mainServerCreate(ServerManager::getInstance()->getEventRegister());
+            EasySwooleEvent::mainServerCreate($manager->getEventRegister());
             $this->extraHandler();
+            $manager->setRuntimeInstance($this->runtimeInstance);
         } catch (Throwable $error) {
             $this->runtimeInstance->release();
             throw $error;
@@ -151,38 +145,26 @@ class Core
 
     private function sysDirectoryInit(): void
     {
-        //创建临时目录    请以绝对路径，不然守护模式运行会有问题
-        $tempDir = Config::getInstance()->tempDir();
-        Config::getInstance()->setConf('TEMP_DIR', $tempDir);
-        if (!is_dir($tempDir)) {
-            if (!mkdir($tempDir, 0777, true) && !is_dir($tempDir)) {
-                throw new RuntimeException('cannot create temporary directory');
-            }
+        $config = Config::getInstance();
+        $tempDir = $config->tempDir();
+        $logDir = $config->logDir();
+        if (!is_dir($tempDir) && !mkdir($tempDir, 0777, true) && !is_dir($tempDir)) {
+            throw new RuntimeException('cannot create temporary directory');
         }
+        if (!is_dir($logDir) && !mkdir($logDir, 0777, true) && !is_dir($logDir)) {
+            throw new RuntimeException('cannot create log directory');
+        }
+        $config->setConf('TEMP_DIR', $tempDir);
+        $config->setConf('LOG.dir', $logDir);
         defined('EASYSWOOLE_TEMP_DIR') or define('EASYSWOOLE_TEMP_DIR', $tempDir);
-
-        $logDir = Config::getInstance()->getConf('LOG.dir');
-        if (empty($logDir)) {
-            $logDir = RUNNING_ROOT . '/Log';
-            Config::getInstance()->setConf('LOG.dir', $logDir);
-        } else {
-            $logDir = rtrim($logDir, '/');
-        }
-        if (!is_dir($logDir)) {
-            if (!mkdir($logDir, 0777, true) && !is_dir($logDir)) {
-                throw new RuntimeException('cannot create log directory');
-            }
-        }
         defined('EASYSWOOLE_LOG_DIR') or define('EASYSWOOLE_LOG_DIR', $logDir);
 
         $mode = $this->runMode();
-
-        // 设置默认文件目录值(如果自行指定了目录则优先使用指定的)
-        if (!Config::getInstance()->getConf('MAIN_SERVER.SETTING.pid_file')) {
-            Config::getInstance()->setConf('MAIN_SERVER.SETTING.pid_file', $tempDir . "/{$mode}.pid");
+        if (!$config->getConf('MAIN_SERVER.SETTING.pid_file')) {
+            $config->setConf('MAIN_SERVER.SETTING.pid_file', $tempDir . "/{$mode}.pid");
         }
-        if (!Config::getInstance()->getConf('MAIN_SERVER.SETTING.log_file')) {
-            Config::getInstance()->setConf('MAIN_SERVER.SETTING.log_file', $logDir . "/{$mode}.swoole.log");
+        if (!$config->getConf('MAIN_SERVER.SETTING.log_file')) {
+            $config->setConf('MAIN_SERVER.SETTING.log_file', $logDir . "/{$mode}.swoole.log");
         }
     }
 
@@ -224,6 +206,10 @@ class Core
         $errorHandler = Di::getInstance()->get(SysConst::ERROR_HANDLER);
         if (!is_callable($errorHandler)) {
             $errorHandler = function ($errorCode, $description, $file = null, $line = null) {
+                // 忽略已屏蔽的错误，避免运行描述缺失时额外输出文件读取警告。
+                if (!(error_reporting() & $errorCode)) {
+                    return;
+                }
                 $l = new TriggerLocation();
                 $l->setFile($file);
                 $l->setLine($line);
@@ -302,7 +288,6 @@ class Core
         }
         $register->add(EventRegister::onShutdown, function (): void {
             $this->runtimeInstance->cleanup();
-            $this->runtimeInstance->release();
         });
 
         if (in_array($serverType, [EASYSWOOLE_WEB_SERVER, EASYSWOOLE_WEB_SOCKET_SERVER], true)

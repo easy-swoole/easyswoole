@@ -6,26 +6,24 @@ namespace EasySwoole\EasySwoole\Internal\Command;
 
 use RuntimeException;
 
-/** 主框架的进程控制服务，不依赖命令行解析或终端渲染。 */
+/** PID 文件由 Swoole 创建和删除，控制端只读 PID 并发送信号。 */
 class ServerControlService
 {
     private const EPERM = 1;
     private const ESRCH = 3;
 
-    public function stop(string $pidFile, bool $force = false, float $timeout = 15): int
+    public function stop(string $pidFile, float $timeout = 15): int
     {
         $pid = $this->readPid($pidFile);
         if (!$this->processExists($pid)) {
-            $this->removePidFile($pidFile, $pid);
             throw new RuntimeException("pid :{$pid} not exist");
         }
-        if (!$this->signal($pid, $force ? SIGKILL : SIGTERM)) {
+        if (!$this->signal($pid, SIGTERM)) {
             throw new RuntimeException("cannot send stop signal to PID {$pid}: " . posix_strerror($this->signalError()));
         }
         $deadline = $this->now() + $timeout;
         do {
             if (!$this->processExists($pid)) {
-                $this->removePidFile($pidFile, $pid);
                 return $pid;
             }
             if ($this->now() >= $deadline) {
@@ -33,6 +31,31 @@ class ServerControlService
             }
             $this->pause();
         } while (true);
+    }
+
+    /** 按已取得的快照尽力发送信号，不等待退出或补查遗漏进程。 */
+    public function forceStop(array $snapshot): array
+    {
+        // 先停止 manager，减少终止业务进程期间被自动拉起的机会；master 最后处理。
+        $pids = [$snapshot['managerPid'], ...array_column($snapshot['processes'], 'pid'), $snapshot['masterPid']];
+        $results = [];
+        foreach (array_unique($pids) as $pid) {
+            // BASE 模式可能没有独立 manager；绝不把 0 或负值作为信号目标。
+            if ($pid <= 0) {
+                continue;
+            }
+            $sent = $this->signal($pid, SIGKILL);
+            $error = $sent ? 0 : $this->signalError();
+            $results[] = [
+                'pid' => $pid,
+                'signal' => SIGKILL,
+                'code' => $sent || $error === self::ESRCH ? 'ok' : 'error',
+                'message' => $sent ? 'SIGKILL sent' : ($error === self::ESRCH
+                    ? 'process already exited'
+                    : 'cannot send SIGKILL: ' . posix_strerror($error)),
+            ];
+        }
+        return $results;
     }
 
     public function reload(string $pidFile): int
@@ -58,14 +81,6 @@ class ServerControlService
             throw new RuntimeException('invalid server PID file');
         }
         return $pid;
-    }
-
-    protected function removePidFile(string $file, int $pid): void
-    {
-        // 避免删除新启动服务的 PID 文件。
-        if (is_file($file) && trim((string)file_get_contents($file)) === (string)$pid) {
-            unlink($file);
-        }
     }
 
     private function processExists(int $pid): bool

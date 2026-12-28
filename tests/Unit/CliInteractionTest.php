@@ -150,6 +150,8 @@ final class CliInteractionTest extends FilesystemTestCase
 
     public function testDisabledInteractionRejectsWatchBeforeQueryingRuntime(): void
     {
+        $this->fixture('dev.php', '<?php return [];');
+        $this->fixture('EasySwooleEvent.php', '<?php namespace EasySwoole\EasySwoole; class EasySwooleEvent { public static function initialize(): void {} }');
         [$code, $output] = $this->cli(['server', 'status', '--watch', '--no-interaction']);
         self::assertSame(1, $code, $output);
         self::assertStringContainsString('interactive output is disabled', $output);

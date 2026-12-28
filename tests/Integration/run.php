@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Swoole\Process;
+use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 
 /**
  * 真实多进程验收：服务进程与 CLI 分别启动，所有文件写入临时项目。
@@ -18,8 +19,13 @@ final class RuntimeIntegration
     private mixed $server = null;
     private int $assertions = 0;
 
-    public function __construct(private readonly string $framework, private readonly bool $daemon = false, private readonly bool $raw = false, private readonly bool $readOnly = false)
-    {
+    public function __construct(
+        private readonly string $framework,
+        private readonly bool $daemon = false,
+        private readonly bool $raw = false,
+        private readonly bool $readOnly = false,
+        private readonly int $mode = SWOOLE_PROCESS,
+    ) {
         $this->root = '/tmp/es4-test-' . bin2hex(random_bytes(5));
         $this->tempDir = $this->root . '-runtime';
         mkdir($this->tempDir, 0700);
@@ -41,7 +47,16 @@ final class RuntimeIntegration
         copy($daemon ? $framework . '/src/Resource/Http/Index._php' : $fixture . '/Index.php', $this->root . '/App/HttpController/Index.php');
         copy($framework . '/src/Resource/Http/Router._php', $this->root . '/App/HttpController/Router.php');
         copy($framework . '/src/Resource/easyswoole', $this->root . '/easyswoole.php');
-        file_put_contents($this->root . '/bootstrap.php', '<?php $loader = require __DIR__ . "/vendor/autoload.php"; $loader->addPsr4("App\\\\", __DIR__ . "/App", true);');
+        file_put_contents($this->root . '/bootstrap.php', <<<'PHP'
+            <?php
+            use EasySwoole\EasySwoole\Ability\Bridge;
+            use EasySwoole\EasySwoole\Runtime\BridgeReply;
+
+            $loader = require __DIR__ . '/vendor/autoload.php';
+            $loader->addPsr4('App\\', __DIR__ . '/App', true);
+            Bridge::getInstance()->register('fixture.bootstrap', static fn (array $arguments): BridgeReply =>
+                BridgeReply::success([EASYSWOOLE_TEMP_DIR, EASYSWOOLE_LOG_DIR, getmypid()]));
+            PHP);
         if (!$this->daemon && !$this->raw && !$this->readOnly) {
             // 仅模拟用户名映射缺失，真实服务仍以当前有效 UID 启动并接受管理查询。
             file_put_contents($this->root . '/identity.php', <<<'PHP'
@@ -55,11 +70,12 @@ final class RuntimeIntegration
         $config = [
             'SERVER_NAME' => 'RuntimeTest',
             'TEST_REPLACE_EVENTS' => $raw,
-            'TEMP_DIR' => $this->tempDir,
-            'LOG' => ['dir' => $this->tempDir . '/Log', 'displayConsole' => false],
+            // 只有应用 initialize() 知道最终目录，管理命令仅读取模式文件会找不到实例。
+            'TEST_RUNTIME_DIR' => $this->tempDir,
+            'LOG' => ['displayConsole' => false],
             'MAIN_SERVER' => [
                 'LISTEN_ADDRESS' => '127.0.0.1', 'PORT' => $this->port,
-                'SERVER_TYPE' => 2, 'RUN_MODEL' => SWOOLE_PROCESS, 'SOCK_TYPE' => SWOOLE_TCP,
+                'SERVER_TYPE' => 2, 'RUN_MODEL' => $mode, 'SOCK_TYPE' => SWOOLE_TCP,
                 'SETTING' => ['worker_num' => 1, 'reload_async' => true, 'max_wait_time' => 2,
                     'enable_coroutine' => true, 'enable_deadlock_check' => false, 'pid_file' => $this->tempDir . '/custom.pid'],
                 'TASK' => ['workerNum' => 2, 'maxRunningNum' => 4, 'pushTimeOut' => 2],
@@ -83,9 +99,10 @@ final class RuntimeIntegration
             if (!is_resource($this->server)) { throw new RuntimeException('cannot launch service'); }
             $this->wait(fn () => is_file($this->descriptionPath()), 'runtime description');
             $description = $this->description();
-            $this->check(!is_dir($this->root . '/.easyswoole') && is_file($this->descriptionPath())
+            $this->check(!is_dir($this->root . '/Temp') && !is_dir($this->root . '/Log')
+                && !is_dir($this->root . '/.easyswoole') && is_file($this->descriptionPath())
                 && is_file($this->tempDir . '/.easyswoole/dev.instance.lock')
-                && is_file($this->tempDir . '/.easyswoole/dev.lock'), '描述与实例锁位于外部 TEMP_DIR');
+                && !file_exists($this->tempDir . '/.easyswoole/dev.lock'), '外部 TEMP_DIR 只需运行描述和实例锁');
             $this->check($description['socketPath'] === $this->tempDir . '/RuntimeTest.dev.Bridge.sock', 'Bridge Socket 使用服务名和模式');
             $this->check($description['pidFile'] === $this->tempDir . '/custom.pid', '自定义 PID 文件');
             $rows = $this->wait(function (): array|false {
@@ -166,17 +183,21 @@ final class RuntimeIntegration
             $this->check($duplicate['code'] !== 0 && str_contains($duplicate['output'], 'already running'), '重复启动拒绝占用实例');
             $this->check($this->description()['runId'] === $description['runId'], '重复启动不覆盖运行描述');
             if (!$this->raw) { $this->exerciseRestart($description); }
+            if (!$this->raw && !$this->daemon && !$this->readOnly) { $this->exerciseForceStop(); }
             $shutdowns = substr_count(file_get_contents($this->tempDir . '/events'), "beforeShutdown\n");
             $this->check($this->command(['server', 'stop'])['code'] === 0, '独立 CLI 停止服务');
-            $this->wait(fn () => !is_file($this->descriptionPath()), 'master cleanup');
-            $this->check(!is_file($this->descriptionPath()), 'master 退出清理运行描述');
+            $this->wait(fn () => !is_file($this->descriptionPath()), 'runtime cleanup');
+            $this->check(!is_file($description['pidFile']), 'Swoole 正常退出后删除 PID 文件');
             $events = file_get_contents($this->tempDir . '/events');
+            $this->check(substr_count($events, "shutdown-lock:occupied\n") === $shutdowns + 1
+                && !(new RuntimeInstance($this->tempDir, 'dev'))->isOccupied(), '用户 onShutdown 执行期间持锁，退出后释放');
             $this->check(substr_count($events, "beforeShutdown\n") === $shutdowns + 1
                 && strrpos($events, "beforeShutdown\n") < strrpos($events, "shutdown\n"),
                 '原生 beforeShutdown 在 shutdown 前执行，默认退出清理仍生效');
             $this->check(str_starts_with($events, "initialize\nmainServerCreate\nworkerStart:0\n"), '应用生命周期顺序保留');
             $success = true;
-            echo ($this->readOnly ? '只读项目与外部 TEMP_DIR' : ($this->daemon ? '守护模式' : ($this->raw ? '原始 request' : '默认 HTTP'))) . "：{$this->assertions} 项验收通过\n";
+            echo ($this->mode === SWOOLE_BASE ? 'BASE ' : 'PROCESS ')
+                . ($this->readOnly ? '只读项目与外部 TEMP_DIR' : ($this->daemon ? '守护模式' : ($this->raw ? '原始 request' : '默认 HTTP'))) . "：{$this->assertions} 项验收通过\n";
             return $this->assertions;
         } finally {
             $this->cleanupService();
@@ -185,10 +206,52 @@ final class RuntimeIntegration
         }
     }
 
+    private function exerciseForceStop(): void
+    {
+        $before = $this->description();
+        $snapshot = $this->query('serverProcessInfo');
+        $this->check($snapshot['code'] === 'ok' && $snapshot['data']['masterPid'] === $before['masterPid']
+            && $snapshot['data']['managerPid'] > 0, '强杀快照读取当前 Swoole master 和 manager');
+        $pids = array_unique([$snapshot['data']['masterPid'], $snapshot['data']['managerPid'],
+            ...array_column($snapshot['data']['processes'], 'pid')]);
+        $this->check(count($snapshot['data']['processes']) === 7, '快照附带 Registry 当前记录，不登记 master/manager');
+        $stop = $this->command(['server', 'stop', '--force']);
+        $this->check($stop['code'] === 0 && str_contains($stop['output'], 'process exit is not confirmed'),
+            'CLI 强杀回执只声明逐 PID 发送结果');
+        foreach ($pids as $pid) {
+            $this->check(str_contains($stop['output'], "PID {$pid}: "), '强杀回执保留 PID ' . $pid . ' 的结果');
+        }
+        // 本场景无重载并发，确认这些实际目标退出；这不是强杀命令对任意场景的保证。
+        $this->wait(function () use ($pids): bool {
+            if (is_resource($this->server)) { proc_get_status($this->server); }
+            foreach ($pids as $pid) {
+                if (Process::kill($pid, 0)) { return false; }
+            }
+            return true;
+        }, 'snapshot targets exit');
+        $instance = new RuntimeInstance($this->tempDir, 'dev');
+        $this->check(!$instance->isOccupied(), '强杀目标退出后实例锁已释放');
+        $this->check($this->description()['runId'] === $before['runId'] && is_file($before['pidFile']),
+            '强杀不主动删除运行描述或 PID 文件');
+        $this->check($this->command(['server', 'start', '--d'])['code'] === 0, '强杀后沿原有入口重新启动');
+        $this->wait(fn () => $this->description()['runId'] !== $before['runId'], 'start after force stop');
+        $this->wait(fn () => count($this->query('processInfo')['data']) === 7, 'processes after force stop');
+        $before = $this->description();
+        $restart = $this->command(['server', 'restart', '--force']);
+        $this->check($restart['code'] === 0 && str_contains($restart['output'], 'process exit is not confirmed')
+            && str_contains($restart['output'], 'restarting'), '强制重启先发送快照信号，再等待实例退出后启动');
+        $this->wait(fn () => $this->description()['runId'] !== $before['runId'], 'forced restart generation');
+        $this->wait(fn () => count($this->query('processInfo')['data']) === 7, 'processes after forced restart');
+        $this->check(true, '强制重启创建新实例且各组件重新登记');
+    }
+
     private function exerciseManagement(array $description): void
     {
         $before = substr_count(file_get_contents($this->tempDir . '/events'), "initialize\n");
+        $creations = substr_count(file_get_contents($this->tempDir . '/events'), "mainServerCreate\n");
         $bridge = $this->row($this->query('processInfo')['data'], 'easyswoole.bridge');
+        $this->check($this->query('fixture.bootstrap')['data'] === [$this->tempDir, $this->tempDir . '/Log', $bridge['pid']],
+            'bootstrap 提前注册的动作在 Bridge 进程中读取最终目录');
         $custom = $this->query('fixture.echo', ['runId' => 'business-run', 'store' => '中文']);
         $this->check($custom['code'] === 'ok' && $custom['data']['arguments'] === ['runId' => 'business-run', 'store' => '中文'], '自定义动作保留业务 runId 和原始数据');
         $this->check($custom['runId'] === $description['runId'] && $custom['data']['pid'] === $bridge['pid']
@@ -205,8 +268,10 @@ final class RuntimeIntegration
             $result = $this->command($tokens);
             $this->check($result['code'] === 0, implode(' ', $tokens));
         }
-        $this->check(substr_count(file_get_contents($this->tempDir . '/events'), "initialize\n") === $before, '运行管理不重复应用初始化');
-        $creations = substr_count(file_get_contents($this->tempDir . '/events'), "mainServerCreate\n");
+        $events = file_get_contents($this->tempDir . '/events');
+        $this->check(substr_count($events, "initialize\n") === $before + 5
+            && substr_count($events, "mainServerCreate\n") === $creations, '五次管理命令各初始化一次，不创建服务');
+        $before = substr_count($events, "initialize\n");
         $checked = $this->command(['http', 'check']);
         $this->check($checked['code'] === 0, 'http check: ' . $checked['output']);
         $document = $this->command(['http', 'build-doc', '--output=' . $this->tempDir . '/http-document.html']);
@@ -350,9 +415,11 @@ final class RuntimeIntegration
 
     private function cleanupService(): void
     {
-        if (is_file($this->descriptionPath())) {
-            $pid = $this->description()['masterPid'];
-            Process::kill($pid, SIGTERM);
+        if (is_file($this->descriptionPath()) && (new RuntimeInstance($this->tempDir, 'dev'))->isOccupied()) {
+            $pid = (int) @file_get_contents($this->description()['pidFile']);
+            if ($pid > 0) {
+                Process::kill($pid, SIGTERM);
+            }
         }
         if (is_resource($this->server)) {
             for ($i = 0; $i < 150 && proc_get_status($this->server)['running']; $i++) { usleep(20000); }
@@ -387,6 +454,7 @@ try {
     $count = (new RuntimeIntegration($framework))->run();
     $count += (new RuntimeIntegration($framework, daemon: true))->run();
     $count += (new RuntimeIntegration($framework, raw: true))->run();
+    $count += (new RuntimeIntegration($framework, raw: true, mode: SWOOLE_BASE))->run();
     $count += (new RuntimeIntegration($framework, readOnly: true))->run();
     echo "共 {$count} 项真实进程验收通过\n";
 } catch (Throwable $error) {

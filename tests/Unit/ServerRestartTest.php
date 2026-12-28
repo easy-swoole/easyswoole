@@ -28,20 +28,35 @@ final class ServerRestartTest extends FilesystemTestCase
         parent::setUp();
         $this->createProjectRoots();
         $this->fixture('runtime/dev.php', '<?php return [];');
+        $this->fixture('runtime/EasySwooleEvent.php', <<<'PHP'
+            <?php
+            namespace EasySwoole\EasySwoole;
+            class EasySwooleEvent {
+                public static function initialize(): void {}
+            }
+            PHP);
+        Di::getInstance()->set(SysConst::SHUTDOWN_FUNCTION, static function (): void {});
+    }
+
+    protected function tearDown(): void
+    {
+        if (defined('EASYSWOOLE_TEMP_DIR')) {
+            restore_error_handler();
+        }
+        parent::tearDown();
     }
 
     public static function restartOptions(): iterable
     {
-        yield '默认 dev 和守护模式覆盖配置中的 false' => [[], 'dev', false, true, false, 15.0];
-        yield '生产模式必须显式指定' => [['--mode=produce'], 'produce', false, true, false, 15.0];
-        yield '显式前台模式覆盖配置中的 true' => [['--d=false'], 'dev', true, false, false, 15.0];
-        yield '强制停止沿用原有选项' => [['--force'], 'dev', false, true, true, 15.0];
-        yield '显式增加退出预算' => [['--timeout=60'], 'dev', false, true, false, 60.0];
+        yield '默认 dev 和守护模式覆盖配置中的 false' => [[], 'dev', false, true, 15.0];
+        yield '生产模式必须显式指定' => [['--mode=produce'], 'produce', false, true, 15.0];
+        yield '显式前台模式覆盖配置中的 true' => [['--d=false'], 'dev', true, false, 15.0];
+        yield '显式增加退出预算' => [['--timeout=60'], 'dev', false, true, 60.0];
     }
 
     #[DataProvider('restartOptions')]
-    public function testRestartStopsBeforeLoadingNewApplicationAndUsesRequestedMode(
-        array $options, string $mode, bool $configuredDaemon, bool $expectedDaemon, bool $force, float $expectedTimeout
+    public function testRestartInitializesOnceBeforeStoppingAndUsesRequestedMode(
+        array $options, string $mode, bool $configuredDaemon, bool $expectedDaemon, float $expectedTimeout
     ): void {
         $config = ['SERVER_NAME' => 'RestartTest', 'MAIN_SERVER' => [
             'SERVER_TYPE' => 2, 'LISTEN_ADDRESS' => '127.0.0.1', 'PORT' => 9501,
@@ -57,19 +72,20 @@ final class ServerRestartTest extends FilesystemTestCase
             class EasySwooleEvent {
                 public static function initialize(): void {
                     file_put_contents(RUNNING_ROOT . '/order', "initialize\n", FILE_APPEND);
+                    Config::getInstance()->setConf('TEMP_DIR', RUNNING_ROOT . '/active');
                 }
             }
             PHP);
         $pidFile = $this->fixture('runtime/custom.pid', '123');
-        $instance = new RuntimeInstance(RUNNING_ROOT . '/Temp', $mode);
+        $instance = new RuntimeInstance(RUNNING_ROOT . '/active', $mode);
         $instance->acquire();
         $instance->publish(['masterPid' => getmypid(), 'pidFile' => $pidFile, 'socketPath' => '/tmp/unused.sock']);
         $server = new class($instance) extends ServerControlService {
             public array $calls = [];
             public function __construct(private RuntimeInstance $instance) {}
-            public function stop(string $pidFile, bool $force = false, float $timeout = 15): int
+            public function stop(string $pidFile, float $timeout = 15): int
             {
-                $this->calls[] = [$pidFile, $force, $timeout, class_exists(Core::class, false)];
+                $this->calls[] = [$pidFile, $timeout];
                 file_put_contents(RUNNING_ROOT . '/order', "stop\n", FILE_APPEND);
                 $this->instance->release();
                 return 123;
@@ -87,42 +103,71 @@ final class ServerRestartTest extends FilesystemTestCase
                 }
             }
         };
-        Di::getInstance()->set(SysConst::SHUTDOWN_FUNCTION, static function (): void {});
         $runner = new CommandRunner();
         $runner->registry()->replace(ServerCommand::createDefinition(), static fn () => new ServerCommand(server: $server));
         try {
             $result = $runner->dispatch(['server', 'restart', ...$options], $console);
             self::assertSame('stop before creating server', $result->message);
             self::assertSame(1, $result->exitCode);
-            self::assertSame("config\nstop\nevent-loaded\nconfig\ninitialize\nstart\n", file_get_contents(RUNNING_ROOT . '/order'));
+            self::assertSame("event-loaded\nconfig\ninitialize\nstop\nstart\n", file_get_contents(RUNNING_ROOT . '/order'));
             self::assertSame($mode, Core::getInstance()->runMode());
             self::assertSame($expectedDaemon, Config::getInstance()->getConf('MAIN_SERVER.SETTING.daemonize'));
             self::assertCount(1, $server->calls);
-            self::assertSame([$pidFile, $force], array_slice($server->calls[0], 0, 2));
-            self::assertGreaterThan(0, $server->calls[0][2]);
-            self::assertLessThanOrEqual($expectedTimeout, $server->calls[0][2]);
-            self::assertEqualsWithDelta($expectedTimeout, $server->calls[0][2], .5);
-            self::assertFalse($server->calls[0][3], '停止旧服务前不能构造 Core 或载入应用事件');
+            self::assertSame($pidFile, $server->calls[0][0]);
+            self::assertGreaterThan(0, $server->calls[0][1]);
+            self::assertLessThanOrEqual($expectedTimeout, $server->calls[0][1]);
+            self::assertEqualsWithDelta($expectedTimeout, $server->calls[0][1], .5);
+            self::assertSame($instance->tempDir, EASYSWOOLE_TEMP_DIR);
             self::assertStringContainsString('server stopped for pid 123; restarting', $console->messages[0]);
             // 重启等待阶段的临时占用已释放，正常 createServer 仍可重新获取。
-            $probe = new RuntimeInstance(RUNNING_ROOT . '/Temp', $mode);
+            $probe = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, $mode);
             $probe->acquire();
             $probe->release();
         } finally {
-            restore_error_handler();
+            $instance->release();
+        }
+    }
+
+    public function testInitializationFailureLeavesOldServiceRunning(): void
+    {
+        $this->fixture('runtime/EasySwooleEvent.php', <<<'PHP'
+            <?php
+            namespace EasySwoole\EasySwoole;
+            use RuntimeException;
+            class EasySwooleEvent {
+                public static function initialize(): void {
+                    throw new RuntimeException('application initialization failed');
+                }
+            }
+            PHP);
+        $instance = new RuntimeInstance(RUNNING_ROOT . '/Temp', 'dev');
+        $instance->acquire();
+        $instance->publish(['masterPid' => getmypid(), 'pidFile' => $this->fixture('runtime/dev.pid', '123'), 'socketPath' => '/tmp/unused.sock']);
+        $server = $this->createMock(ServerControlService::class);
+        $server->expects(self::never())->method('stop');
+        $runner = new CommandRunner();
+        $runner->registry()->replace(ServerCommand::createDefinition(), static fn () => new ServerCommand(server: $server));
+        try {
+            $result = $runner->dispatch(['server', 'restart']);
+            self::assertSame(1, $result->exitCode);
+            self::assertSame('application initialization failed', $result->message);
+            self::assertTrue($instance->isOccupied());
+            self::assertFalse(defined('EASYSWOOLE_TEMP_DIR'));
+            self::assertDirectoryDoesNotExist(RUNNING_ROOT . '/Log');
+        } finally {
             $instance->release();
         }
     }
 
     public static function stopTimeouts(): iterable
     {
-        yield '默认十五秒' => [[], 15.0, false];
-        yield '显式六十秒' => [['--timeout=60'], 60.0, false];
-        yield '小数预算和强制停止' => [['--timeout=.25', '--force'], .25, true];
+        yield '默认十五秒' => [[], 15.0];
+        yield '显式六十秒' => [['--timeout=60'], 60.0];
+        yield '小数退出预算' => [['--timeout=.25'], .25];
     }
 
     #[DataProvider('stopTimeouts')]
-    public function testStopForwardsTimeoutWithoutInitializingApplication(array $options, float $timeout, bool $force): void
+    public function testStopForwardsTimeoutAfterInitialization(array $options, float $timeout): void
     {
         $pidFile = $this->fixture('runtime/custom.pid', '123');
         $instance = new RuntimeInstance(RUNNING_ROOT . '/Temp', 'dev');
@@ -130,9 +175,9 @@ final class ServerRestartTest extends FilesystemTestCase
         $instance->publish(['masterPid' => getmypid(), 'pidFile' => $pidFile, 'socketPath' => '/tmp/unused.sock']);
         $server = new class extends ServerControlService {
             public array $calls = [];
-            public function stop(string $pidFile, bool $force = false, float $timeout = 15): int
+            public function stop(string $pidFile, float $timeout = 15): int
             {
-                $this->calls[] = [$pidFile, $force, $timeout];
+                $this->calls[] = [$pidFile, $timeout];
                 return 123;
             }
         };
@@ -141,8 +186,8 @@ final class ServerRestartTest extends FilesystemTestCase
         try {
             $result = $runner->dispatch(['server', 'stop', ...$options]);
             self::assertSame(0, $result->exitCode);
-            self::assertSame([[$pidFile, $force, $timeout]], $server->calls);
-            self::assertFalse(class_exists(Core::class, false));
+            self::assertSame([[$pidFile, $timeout]], $server->calls);
+            self::assertSame($instance->tempDir, EASYSWOOLE_TEMP_DIR);
         } finally {
             $instance->release();
         }
@@ -157,7 +202,7 @@ final class ServerRestartTest extends FilesystemTestCase
         $server = new class($instance) extends ServerControlService {
             public float $budget = 0;
             public function __construct(private RuntimeInstance $instance) {}
-            public function stop(string $pidFile, bool $force = false, float $timeout = 15): int
+            public function stop(string $pidFile, float $timeout = 15): int
             {
                 $this->budget = $timeout;
                 if ($timeout > .01) {
@@ -177,20 +222,20 @@ final class ServerRestartTest extends FilesystemTestCase
             self::assertSame('operation timed out', $result->message);
             self::assertGreaterThan(0, $server->budget);
             self::assertLessThanOrEqual(.01, $server->budget);
-            self::assertFalse(class_exists(Core::class, false));
+            self::assertFalse(defined('EASYSWOOLE_RUNNING'));
         } finally {
             $instance->release();
         }
     }
 
-    public function testStopFailureDoesNotInitializeOrStartNewApplication(): void
+    public function testStopFailureDoesNotStartNewService(): void
     {
         $pidFile = $this->fixture('runtime/custom.pid', '123');
         $instance = new RuntimeInstance(RUNNING_ROOT . '/Temp', 'dev');
         $instance->acquire();
         $instance->publish(['masterPid' => getmypid(), 'pidFile' => $pidFile, 'socketPath' => '/tmp/unused.sock']);
         $server = new class extends ServerControlService {
-            public function stop(string $pidFile, bool $force = false, float $timeout = 15): int
+            public function stop(string $pidFile, float $timeout = 15): int
             {
                 throw new RuntimeException('stop timed out');
             }
@@ -201,7 +246,7 @@ final class ServerRestartTest extends FilesystemTestCase
             $result = $runner->dispatch(['server', 'restart']);
             self::assertSame(1, $result->exitCode);
             self::assertSame('stop timed out', $result->message);
-            self::assertFalse(class_exists(Core::class, false));
+            self::assertFalse(defined('EASYSWOOLE_RUNNING'));
             self::assertFileExists($pidFile);
         } finally {
             $instance->release();
@@ -213,6 +258,41 @@ final class ServerRestartTest extends FilesystemTestCase
         $result = (new CommandRunner())->dispatch(['server', 'restart']);
         self::assertSame(1, $result->exitCode);
         self::assertSame('runtime information is unavailable for mode dev', $result->message);
-        self::assertFalse(class_exists(Core::class, false));
+        self::assertFalse(defined('EASYSWOOLE_RUNNING'));
+    }
+
+    public static function localActions(): iterable
+    {
+        yield ['stop'];
+        yield ['reload'];
+        yield ['restart'];
+    }
+
+    #[DataProvider('localActions')]
+    public function testReleasedInstanceBlocksLocalSignalsEvenWhenPidStillExists(string $action): void
+    {
+        $pidFile = $this->fixture('runtime/custom.pid', (string) getmypid());
+        $instance = new RuntimeInstance(RUNNING_ROOT . '/Temp', 'dev');
+        $instance->acquire();
+        $instance->publish(['masterPid' => getmypid(), 'pidFile' => $pidFile, 'socketPath' => '/tmp/unused.sock']);
+        $instance->release();
+
+        $server = new class extends ServerControlService {
+            public array $signals = [];
+            protected function signal(int $pid, int $signal): bool
+            {
+                $this->signals[] = [$pid, $signal];
+                return false;
+            }
+        };
+        $runner = new CommandRunner();
+        $runner->registry()->replace(ServerCommand::createDefinition(), static fn () => new ServerCommand(server: $server));
+        $result = $runner->dispatch(['server', $action]);
+        self::assertSame(1, $result->exitCode);
+        self::assertSame('no running server for mode dev', $result->message);
+        self::assertSame([], $server->signals);
+        self::assertSame((string) getmypid(), file_get_contents($pidFile));
+        self::assertSame($instance->runId, $instance->read()['runId']);
+        self::assertFalse(defined('EASYSWOOLE_RUNNING'));
     }
 }

@@ -388,11 +388,21 @@ final class CommandBootstrapTest extends FilesystemTestCase
     public function testReloadReceiptStatesNativeWorkerScopeAndRetainsSigusr1(): void
     {
         $this->fixture('runtime/produce.php', '<?php return [];');
-        $pid = getmypid();
+        $this->fixture('runtime/EasySwooleEvent.php', <<<'PHP'
+            <?php
+            namespace EasySwoole\EasySwoole;
+            class EasySwooleEvent {
+                public static function initialize(): void {
+                    Config::getInstance()->setConf('TEMP_DIR', RUNNING_ROOT . '/current');
+                }
+            }
+            PHP);
+        // BASE 模式中 PID 文件指向的进程可能与发布描述的进程不同。
+        $pid = getmypid() + 1;
         $pidFile = $this->fixture('runtime/custom.pid', (string) $pid);
-        $instance = new RuntimeInstance(RUNNING_ROOT . '/Temp', 'produce');
+        $instance = new RuntimeInstance(RUNNING_ROOT . '/current', 'produce');
         $instance->acquire();
-        $instance->publish(['masterPid' => $pid, 'pidFile' => $pidFile, 'socketPath' => '/tmp/unused.sock']);
+        $instance->publish(['masterPid' => getmypid(), 'pidFile' => $pidFile, 'socketPath' => '/tmp/unused.sock']);
         $server = new class extends ServerControlService {
             public array $signals = [];
             protected function signal(int $pid, int $signal): bool
@@ -401,18 +411,20 @@ final class CommandBootstrapTest extends FilesystemTestCase
                 return true;
             }
         };
-        $app = new Application();
-        $app->addCommand(new ServerCommand(server: $server));
+        Di::getInstance()->set(SysConst::SHUTDOWN_FUNCTION, static function (): void {});
+        $app = new CommandRunner();
+        $app->registry()->replace(ServerCommand::createDefinition(), static fn () => new ServerCommand(server: $server));
         try {
             $result = $app->dispatch(['server', 'reload', '--mode=produce']);
             self::assertSame(0, $result->exitCode);
-            self::assertStringContainsString('reload signal sent to master PID ' . $pid, $result->message);
+            self::assertStringContainsString('reload signal sent to PID ' . $pid, $result->message);
             self::assertStringContainsString('for native Swoole Workers only at ', $result->message);
             self::assertSame([[$pid, 0], [$pid, SIGUSR1]], $server->signals);
             self::assertFileExists($pidFile);
             self::assertNull($result->data);
-            self::assertFalse(class_exists(Core::class, false));
+            self::assertSame('produce', Core::getInstance()->runMode());
         } finally {
+            restore_error_handler();
             $instance->cleanup();
             $instance->release();
         }
@@ -423,7 +435,7 @@ final class CommandBootstrapTest extends FilesystemTestCase
         $this->fixture('runtime/dev.php', '<?php return [];');
         $result = (new CommandRunner())->dispatch(['server', 'status']);
         self::assertSame(1, $result->exitCode);
-        self::assertStringContainsString('runtime information is unavailable', $result->message);
+        self::assertStringContainsString('EasySwooleEvent.php file miss', $result->message);
     }
 
     public static function commandsWithMissingModeConfig(): iterable

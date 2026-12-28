@@ -8,6 +8,7 @@ use EasySwoole\Component\Container\Di;
 use EasySwoole\Crontab\JobInterface;
 use EasySwoole\EasySwoole\Ability\Bridge;
 use EasySwoole\EasySwoole\Ability\Crontab;
+use EasySwoole\EasySwoole\Ability\TaskManager;
 use EasySwoole\EasySwoole\Runtime\BridgeReply;
 use App\HttpController\Index;
 use EasySwoole\EasySwoole\Internal\Http\Dispatcher;
@@ -15,6 +16,7 @@ use EasySwoole\HttpAnnotation\Document\Document;
 use EasySwoole\EasySwoole\Ability\ProcessRegistry;
 use EasySwoole\EasySwoole\AbstractInterface\Event;
 use EasySwoole\EasySwoole\Runtime\EventRegister;
+use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 use EasySwoole\Process\{AbstractProcess, ProcessConfig};
 use EasySwoole\Task\AbstractInterface\TaskInterface;
 use RuntimeException;
@@ -51,7 +53,11 @@ final class EasySwooleEvent implements Event
 {
     public static function initialize()
     {
-        file_put_contents(EASYSWOOLE_TEMP_DIR . '/events', "initialize\n", FILE_APPEND);
+        $config = Config::getInstance();
+        $directory = $config->getConf('TEST_RUNTIME_DIR');
+        $config->setConf('TEMP_DIR', $directory . '/');
+        $config->setConf('LOG.dir', $directory . '/Log/');
+        file_put_contents($config->tempDir() . '/events', "initialize\n", FILE_APPEND);
         $bridge = Bridge::getInstance();
         $bridge->register('fixture.echo', static fn (array $arguments): BridgeReply => BridgeReply::success([
             'arguments' => $arguments, 'pid' => getmypid(), 'mode' => Core::getInstance()->runMode(),
@@ -60,10 +66,6 @@ final class EasySwooleEvent implements Event
             ProcessRegistry::getInstance()->getProcessInfo('easyswoole.bridge') + ['deferred' => true, 'signal' => SIGKILL],
         ]));
         $bridge->register('fixture.fail', static fn (array $arguments): BridgeReply => throw new RuntimeException('fixture action failed'));
-        $config = (new ProcessConfig('runtime.custom'))
-            ->setProcessName('Runtime.custom')->setProcessGroup('Runtime.custom');
-        ProcessRegistry::getInstance()->addProcess(new RuntimeTestProcess($config));
-        Crontab::getInstance()->register(new RuntimeTestJob());
         $di = Di::getInstance();
         $di->factory(Document::class, static function (): Document {
             $config = Dispatcher::getInstance()->getConfig();
@@ -103,6 +105,11 @@ final class EasySwooleEvent implements Event
     public static function mainServerCreate(EventRegister $register)
     {
         file_put_contents(EASYSWOOLE_TEMP_DIR . '/events', "mainServerCreate\n", FILE_APPEND);
+        $config = (new ProcessConfig('runtime.custom'))
+            ->setProcessName('Runtime.custom')->setProcessGroup('Runtime.custom');
+        ProcessRegistry::getInstance()->addProcess(new RuntimeTestProcess($config));
+        TaskManager::getInstance()->getConfig()->addRegistryTask(RuntimeTestTask::class);
+        Crontab::getInstance()->register(new RuntimeTestJob());
         Bridge::getInstance()->register('fixture.main', static fn (array $arguments): BridgeReply => BridgeReply::success('mainServerCreate'));
         foreach ([EventRegister::onBeforeShutdown, EventRegister::onShutdown,
             EventRegister::onBeforeReload, EventRegister::onAfterReload] as $event) {
@@ -110,6 +117,11 @@ final class EasySwooleEvent implements Event
                 file_put_contents(EASYSWOOLE_TEMP_DIR . '/events', $event . "\n", FILE_APPEND);
             });
         }
+        $register->add(EventRegister::onShutdown, static function (): void {
+            $instance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, Core::getInstance()->runMode());
+            $state = $instance->isOccupied() ? 'occupied' : 'released';
+            file_put_contents(EASYSWOOLE_TEMP_DIR . '/events', "shutdown-lock:{$state}\n", FILE_APPEND);
+        });
         if (Config::getInstance()->getConf('TEST_REPLACE_EVENTS')) {
             $register->set(EventRegister::onManagerStart, static function (): void {
                 file_put_contents(EASYSWOOLE_TEMP_DIR . '/replaced-manager-start', 'yes');

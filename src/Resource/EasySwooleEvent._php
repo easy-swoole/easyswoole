@@ -16,6 +16,7 @@ class EasySwooleEvent implements Event
 {
     public static function initialize()
     {
+        // 在这里调整应用配置。运行目录常量在本方法返回后定义。
         date_default_timezone_set('Asia/Shanghai');
         Coroutine::set(['hook_flags' => SWOOLE_HOOK_TCP]);
 
@@ -33,6 +34,6 @@ class EasySwooleEvent implements Event
 
     public static function mainServerCreate(EventRegister $register)
     {
-
+        // 在这里配置 Task、注册 Crontab 任务和自定义进程。
     }
 }

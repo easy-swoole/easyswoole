@@ -11,6 +11,7 @@ namespace EasySwoole\EasySwoole;
 
 use EasySwoole\Component\Singleton;
 use EasySwoole\EasySwoole\Runtime\EventRegister;
+use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 use InvalidArgumentException;
 use Swoole\Http\Server as HttpServer;
 use Swoole\Server;
@@ -20,35 +21,29 @@ use Swoole\WebSocket\Server as WebSocketServer;
 class ServerManager
 {
     use Singleton;
-    /**
-     * @var Server $swooleServer
-     */
-    private Server $swooleServer;
-    private EventRegister $mainServerEventRegister;
-    private array $subServer = [];
-    private array $subServerRegister = [];
-    private bool $isStart = false;
 
+    private Server $swooleServer;
+    private ?RuntimeInstance $runtimeInstance = null;
+    private EventRegister $mainServerEventRegister;
+
+    /** @var array<string, array{port: Port, eventRegister: EventRegister}> */
+    private array $subServer = [];
+
+    private bool $isStart = false;
     private bool $daemonize = false;
 
     public function __construct()
     {
         $this->mainServerEventRegister = new EventRegister();
     }
-    /**
-     * @param string $serverName
-     * @return null|Server|Port|WebSocketServer|HttpServer
-     */
-    public function getSwooleServer(string|null $serverName = null)
+
+    /** @return Server|HttpServer|WebSocketServer|Port|null */
+    public function getSwooleServer(?string $serverName = null)
     {
-        if($serverName === null){
+        if ($serverName === null) {
             return $this->swooleServer;
-        }else{
-            if(isset($this->subServer[$serverName])){
-                return $this->subServer[$serverName];
-            }
-            return null;
         }
+        return $this->subServer[$serverName]['port'] ?? null;
     }
 
     public function createSwooleServer($port,$type ,$address = '0.0.0.0',array $setting = [],...$args):bool
@@ -70,63 +65,65 @@ class ServerManager
                 throw new InvalidArgumentException("unknown server type :{$type}");
             }
         }
-        if($this->swooleServer){
-            $this->swooleServer->set($setting);
-        }
+        $this->swooleServer->set($setting);
         return true;
     }
 
-
-    public function addServer(string $serverName,int $port,int $type = SWOOLE_TCP,string $listenAddress = '0.0.0.0',array $setting = []):EventRegister
+    public function addServer(string $serverName, int $port, int $type = SWOOLE_TCP, string $listenAddress = '0.0.0.0', array $setting = []): EventRegister
     {
         $eventRegister = new EventRegister();
-        $subPort = $this->swooleServer->addlistener($listenAddress,$port,$type);
-        if(!empty($setting)){
+        $subPort = $this->swooleServer->addlistener($listenAddress, $port, $type);
+        if (!empty($setting)) {
             $subPort->set($setting);
         }
-        $this->subServer[$serverName] = $subPort;
-        $this->subServerRegister[$serverName] = [
-            'port'=>$port,
-            'listenAddress'=>$listenAddress,
-            'type'=>$type,
-            'setting'=>$setting,
-            'eventRegister'=>$eventRegister
+        $this->subServer[$serverName] = [
+            'port' => $subPort,
+            'eventRegister' => $eventRegister,
         ];
         return $eventRegister;
     }
 
-    public function getEventRegister(string|null $serverName = null):?EventRegister
+    public function getEventRegister(?string $serverName = null): ?EventRegister
     {
-        if($serverName === null){
+        if ($serverName === null) {
             return $this->mainServerEventRegister;
-        }else if(isset($this->subServerRegister[$serverName])){
-            return $this->subServerRegister[$serverName]['eventRegister'];
         }
-        return null;
+        return $this->subServer[$serverName]['eventRegister'] ?? null;
+    }
+
+    /** @internal 由 Core 在服务装配完成后交给两个启动入口共用。 */
+    public function setRuntimeInstance(RuntimeInstance $instance): void
+    {
+        $this->runtimeInstance = $instance;
     }
 
     public function start()
     {
-        // 直接绑定最终列表，不额外区分框架内部事件与用户事件。
-        foreach ($this->getEventRegister()->all() as $event => $callbacks) {
-            $this->getSwooleServer()->on($event, static function (...$args) use ($callbacks): void {
-                foreach ($callbacks as $callback) {
-                    $callback(...$args);
-                }
-            });
-        }
-        foreach ($this->subServer as $serverName => $subPort) {
-            foreach ($this->subServerRegister[$serverName]['eventRegister']->all() as $event => $callbacks) {
-                $subPort->on($event, static function (...$args) use ($callbacks): void {
+        try {
+            // 直接绑定最终列表，不额外区分框架内部事件与用户事件。
+            foreach ($this->getEventRegister()->all() as $event => $callbacks) {
+                $this->getSwooleServer()->on($event, static function (...$args) use ($callbacks): void {
                     foreach ($callbacks as $callback) {
                         $callback(...$args);
                     }
                 });
             }
+            foreach ($this->subServer as ['port' => $subPort, 'eventRegister' => $register]) {
+                foreach ($register->all() as $event => $callbacks) {
+                    $subPort->on($event, static function (...$args) use ($callbacks): void {
+                        foreach ($callbacks as $callback) {
+                            $callback(...$args);
+                        }
+                    });
+                }
+            }
+            $this->isStart = true;
+            $this->daemonize = !empty($this->getSwooleServer()->setting['daemonize']);
+            $this->getSwooleServer()->start();
+        } finally {
+            // Swoole 在 onShutdown 返回后才删除 PID 文件，期间仍需阻止新实例启动。
+            $this->runtimeInstance?->release();
         }
-        $this->isStart = true;
-        $this->daemonize = !empty($this->getSwooleServer()->setting['daemonize']);
-        $this->getSwooleServer()->start();
     }
 
     public function isStart():bool

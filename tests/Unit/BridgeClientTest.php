@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Test\Unit;
 
+use EasySwoole\Command\Application;
+use EasySwoole\Component\Container\Di;
 use EasySwoole\EasySwoole\Ability\Bridge;
 use EasySwoole\EasySwoole\Ability\CommandRunner;
 use EasySwoole\EasySwoole\Core;
 use EasySwoole\EasySwoole\Config;
+use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerCommand;
+use EasySwoole\EasySwoole\Internal\Command\ServerControlService;
 use EasySwoole\Command\Console\Console;
 use EasySwoole\Command\Console\Terminal;
 use EasySwoole\EasySwoole\Internal\Bridge\BaseService;
@@ -17,6 +21,7 @@ use EasySwoole\EasySwoole\Internal\Deadline;
 use EasySwoole\EasySwoole\Runtime\BridgeClient;
 use EasySwoole\EasySwoole\Runtime\BridgeReply;
 use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
+use EasySwoole\EasySwoole\SysConst;
 use EasySwoole\EasySwoole\Test\Support\FrameworkTestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -118,7 +123,8 @@ final class BridgeClientTest extends FrameworkTestCase
         $service->expects(self::never())->method('afterReply');
         $client = new BridgeClient(EASYSWOOLE_TEMP_DIR, 'dev');
         $this->withServer($instance, $this->acceptor($instance, $bridge, $service), function () use ($client, $instance, &$calls): void {
-            $arguments = ['runId' => 'business-run', 'version' => 'business-version', 'timeout' => 99];
+            $arguments = ['runId' => 'business-run', 'version' => 'business-version', 'timeout' => 99,
+                'binary' => "\0\xAA\xFF", 'nested' => ['bytes' => "\r\n\0"]];
             $reply = $client->call('app.echo', $arguments);
             self::assertTrue($reply->isSuccess());
             self::assertSame($arguments, $reply->data);
@@ -241,33 +247,58 @@ final class BridgeClientTest extends FrameworkTestCase
     }
 
     #[DataProvider('commandGroups')]
-    public function testRepeatedCommandDispatchSelectsEachRequestedMode(string $group, string $action, string $bridgeAction, array $data): void
+    public function testManagementUsesInitializedDirectoryAndMode(string $group, string $action, string $bridgeAction, array $data): void
     {
-        $runner = CommandRunner::getInstance();
-        $command = $runner->registry()->create($group);
-        $runner->registry()->replace($command->definition(), static fn () => $command);
-        foreach (['dev', 'produce'] as $mode) {
-            $directory = $this->directory . '/external-' . $mode;
-            $this->fixture('runtime/' . $mode . '.php', '<?php '
-                . 'file_put_contents(' . var_export($this->directory . '/reads', true) . ', "read\\n", FILE_APPEND); '
-                . 'return ["TEMP_DIR" => ' . var_export($directory, true) . '];');
-        }
-        $before = Config::getInstance()->toArray();
-        foreach (['dev', 'produce', 'dev'] as $mode) {
-            $instance = new RuntimeInstance($this->directory . '/external-' . $mode, $mode);
-            $this->withServer($instance, static function (Socket $connection) use ($bridgeAction, $instance, $data): void {
+        $this->fixture('runtime/produce.php', '<?php return ["TEMP_DIR" => RUNNING_ROOT . "/unused"];');
+        $this->fixture('runtime/EasySwooleEvent.php', <<<'PHP'
+            <?php
+            namespace EasySwoole\EasySwoole;
+            class EasySwooleEvent {
+                public static function initialize(): void {
+                    Config::getInstance()->setConf('TEMP_DIR', dirname(RUNNING_ROOT) . '/temp');
+                }
+            }
+            PHP);
+        Di::getInstance()->set(SysConst::SHUTDOWN_FUNCTION, static function (): void {});
+        $instance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'produce');
+        $this->withServer($instance, static function (Socket $connection) use ($bridgeAction, $instance, $data): void {
+            $request = Protocol::receive($connection, Deadline::after(1));
+            self::assertSame($bridgeAction, $request['action']);
+            self::assertSame($instance->runId, $request['runId']);
+            Protocol::send($connection, ['code' => 'ok', 'runId' => $instance->runId, 'data' => $data], Deadline::after(1));
+        }, static function () use ($group, $action): void {
+            $result = (new CommandRunner())->dispatch([$group, $action, '--mode=produce']);
+            restore_error_handler();
+            self::assertSame(0, $result->exitCode, $result->message ?? '');
+            self::assertSame(EASYSWOOLE_TEMP_DIR, Config::getInstance()->tempDir());
+        });
+    }
+
+    public function testForceStopDoesNotReusePreviousStatusModeClient(): void
+    {
+        $service = new class extends ServerControlService {
+            public array $signals = [];
+            protected function signal(int $pid, int $signal): bool { $this->signals[] = [$pid, $signal]; return true; }
+        };
+        // 直接复用同一个命令对象，模拟根目录相同、模式不同的已初始化环境。
+        $runner = new Application();
+        $runner->addCommand(new ServerCommand(server: $service));
+        foreach ([['dev', false], ['produce', true], ['dev', true]] as [$mode, $force]) {
+            Core::getInstance()->runMode($mode);
+            $instance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, $mode);
+            $this->withServer($instance, static function (Socket $connection) use ($instance, $force): void {
                 $request = Protocol::receive($connection, Deadline::after(1));
-                self::assertSame($bridgeAction, $request['action']);
+                self::assertSame($force ? 'serverProcessInfo' : 'serverStatus', $request['action']);
                 self::assertSame($instance->runId, $request['runId']);
+                $data = $force ? ['masterPid' => getmypid(), 'managerPid' => 0, 'processes' => []]
+                    : ['env' => [], 'runtime' => []];
                 Protocol::send($connection, ['code' => 'ok', 'runId' => $instance->runId, 'data' => $data], Deadline::after(1));
-            }, static function () use ($runner, $group, $action, $mode): void {
-                $result = $runner->dispatch([$group, $action, '--mode=' . $mode]);
-                self::assertSame(0, $result->exitCode, $result->message ?? '');
+            }, static function () use ($runner, $mode, $force): void {
+                $result = $runner->dispatch(['server', $force ? 'stop' : 'status', '--mode=' . $mode, ...($force ? ['--force'] : [])]);
+                self::assertSame(0, $result->exitCode, $result->message);
             });
         }
-        self::assertSame($before, Config::getInstance()->toArray());
-        self::assertSame(3, substr_count(file_get_contents($this->directory . '/reads'), 'read'));
-        self::assertFalse(class_exists(Core::class, false), '查询命令不应初始化 Core');
+        self::assertSame([[getmypid(), SIGKILL], [getmypid(), SIGKILL]], $service->signals);
     }
 
     public function testDisconnectAfterSendingDoesNotRetryAndReportsUnknownResult(): void
@@ -299,16 +330,24 @@ final class BridgeClientTest extends FrameworkTestCase
         $client->run(static fn () => throw new RuntimeException('callback failed'));
     }
 
-    public function testWatchReadsConfigurationOnceAndNextDispatchReadsItAgain(): void
+    public function testWatchLoadsConfigurationAndInitializesOnlyOnceAcrossFrames(): void
     {
         $directory = EASYSWOOLE_TEMP_DIR;
         $reads = $this->directory . '/config-reads';
         $this->fixture('runtime/dev.php', '<?php file_put_contents(' . var_export($reads, true)
             . ', "read\\n", FILE_APPEND); return ["TEMP_DIR" => ' . var_export($directory, true) . '];');
+        $this->fixture('runtime/EasySwooleEvent.php', <<<'PHP'
+            <?php
+            namespace EasySwoole\EasySwoole;
+            class EasySwooleEvent {
+                public static function initialize(): void {
+                    file_put_contents(RUNNING_ROOT . '/events', 'initialize', FILE_APPEND);
+                }
+            }
+            PHP);
+        Di::getInstance()->set(SysConst::SHUTDOWN_FUNCTION, static function (): void {});
         $instance = new RuntimeInstance($directory, 'dev');
         $runner = new CommandRunner();
-        $command = $runner->registry()->create('server');
-        $runner->registry()->replace($command->definition(), static fn () => $command);
         $frames = 0;
         $handler = static function (Socket $connection) use ($instance, &$frames): void {
             Protocol::receive($connection, Deadline::after(1));
@@ -328,14 +367,12 @@ final class BridgeClientTest extends FrameworkTestCase
         };
         $this->withServer($instance, $handler, static function () use ($runner, $terminal): void {
             $result = $runner->dispatch(['server', 'status', '--watch=.01'], new Console(terminal: $terminal));
+            restore_error_handler();
             self::assertSame(1, $result->exitCode);
             self::assertSame('watch complete', $result->message);
         }, requests: 2);
         self::assertSame(1, substr_count(file_get_contents($reads), 'read'));
-        $this->withServer($instance, $handler, static function () use ($runner): void {
-            self::assertSame(1, $runner->dispatch(['server', 'status'])->exitCode);
-        });
-        self::assertSame(2, substr_count(file_get_contents($reads), 'read'));
-        self::assertFalse(class_exists(Core::class, false));
+        self::assertSame('initialize', file_get_contents(RUNNING_ROOT . '/events'));
+        self::assertSame(2, $frames);
     }
 }

@@ -164,6 +164,13 @@ class Config
         return rtrim($directory, '/') ?: '/';
     }
 
+    /** 初始化期间可读取当前日志路径，目录由 Core 在事件返回后创建。 */
+    public function logDir(): string
+    {
+        $directory = $this->getConf('LOG.dir') ?: RUNNING_ROOT . '/Log';
+        return rtrim($directory, '/') ?: '/';
+    }
+
     public function clear():bool
     {
         return $this->conf->clear();

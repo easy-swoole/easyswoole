@@ -24,8 +24,6 @@ use UnexpectedValueException;
 /** 服务组命令集中声明操作，帮助和参数校验交给 Command 组件。 */
 class ServerCommand implements CommandInterface
 {
-    private ?Input $runtimeInput = null;
-
     public function __construct(
         private ?BridgeClient $runtime = null,
         private ?ServerControlService $server = null,
@@ -33,20 +31,19 @@ class ServerCommand implements CommandInterface
 
     public static function createDefinition(): CommandDefinition
     {
-        $definition = CommandDefinition::create('server')->description('EasySwoole server manager')->metadata('runtime', false);
+        $definition = CommandDefinition::create('server')->description('EasySwoole server manager');
         $definition->action(
             ActionDefinition::create('start')
                 ->description('start EasySwoole server')
                 ->option(Option::string('mode', 'run mode, such as --mode=dev'))
                 ->option(Option::flag('d', 'start with daemonize mode'))
-                ->metadata('runtime', true)
         );
         $definition->action(
             ActionDefinition::create('stop')
                 ->description('stop EasySwoole server')
                 ->option(Option::string('mode', 'run mode, such as --mode=dev'))
-                ->option(Option::flag('force', 'stop with SIGKILL'))
-                ->option(Option::number('timeout', 'maximum wait for old server exit in seconds', default: 15)
+                ->option(Option::flag('force', 'fetch a Bridge process snapshot and send SIGKILL from CLI; exit is not guaranteed'))
+                ->option(Option::number('timeout', 'stop timeout in seconds; with --force, limits the Bridge snapshot request', default: 15)
                     ->validate(static fn ($value) => $value > 0 ? true : 'timeout must be positive'))
         );
         $definition->action(
@@ -54,7 +51,7 @@ class ServerCommand implements CommandInterface
                 ->description('stop EasySwoole server and start again; daemonize by default')
                 ->option(Option::string('mode', 'run mode, such as --mode=produce', default: 'dev'))
                 ->option(Option::flag('d', 'start with daemonize mode; use --d=false for foreground', default: true))
-                ->option(Option::flag('force', 'stop the old server with SIGKILL'))
+                ->option(Option::flag('force', 'send SIGKILL to a Bridge process snapshot before waiting for the old instance'))
                 ->option(Option::number('timeout', 'maximum wait for old server exit in seconds', default: 15)
                     ->validate(static fn ($value) => $value > 0 ? true : 'timeout must be positive'))
         );
@@ -82,10 +79,8 @@ class ServerCommand implements CommandInterface
     {
         return match ($input->action()) {
             'start' => $this->start($input, $console),
-            'stop' => $this->stop($input),
-            'restart' => $this->restart($input, $console),
-            'reload' => $this->reload($input),
-            'status' => $this->status($input),
+            'stop', 'restart', 'reload' => $this->control($input, $console),
+            'status' => $this->status(),
         };
     }
 
@@ -94,7 +89,7 @@ class ServerCommand implements CommandInterface
         $result = new CommandResult();
         defined('EASYSWOOLE_RUNNING') or define('EASYSWOOLE_RUNNING', true);
         $conf = Config::getInstance();
-        if ($input->provided('d')) {
+        if ($input->action() === 'restart' || $input->provided('d')) {
             $conf->setConf('MAIN_SERVER.SETTING.daemonize', $input->option('d'));
         }
         if (empty($conf->getConf('MAIN_SERVER.SETTING.user'))) {
@@ -113,60 +108,74 @@ class ServerCommand implements CommandInterface
         return $result;
     }
 
-    private function stop(Input $input): CommandResult
+    private function control(Input $input, Console $console): CommandResult
     {
-        $this->server ??= new ServerControlService();
-        $mode = $input->option('mode') ?? 'dev';
-        $config = new Config();
-        $config->loadMode($mode);
-        $description = (new RuntimeInstance($config->tempDir(), $mode))->read();
-        $pidFile = $description['pidFile'];
-        $pid = $this->server->stop($pidFile, $input->option('force'), $input->option('timeout'));
-        return CommandResult::success("server stop for pid {$pid} at " . date('Y-m-d H:i:s'));
-    }
-
-    private function restart(Input $input, Console $console): CommandResult
-    {
-        $mode = $input->option('mode');
-        $config = new Config();
-        $config->loadMode($mode);
-        $instance = new RuntimeInstance($config->tempDir(), $mode);
+        $mode = Core::getInstance()->runMode();
+        $instance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, $mode);
         $description = $instance->read();
+
+        // 强杀使用带 runId 的 Bridge 快照。普通控制先排除已释放实例留下的 PID 文件。
+        $force = $input->option('force');
+        if (!$force && !$instance->isOccupied()) {
+            return CommandResult::failure("no running server for mode {$mode}");
+        }
+
         $this->server ??= new ServerControlService();
+        if ($input->action() === 'reload') {
+            $pid = $this->server->reload($description['pidFile']);
+            return CommandResult::success("reload signal sent to PID {$pid} for native Swoole Workers only at " . date('Y-m-d H:i:s'));
+        }
+
+        $timeout = $input->option('timeout');
+        if ($input->action() === 'stop') {
+            if ($force) {
+                return $this->forceStop($description, Deadline::after($timeout));
+            }
+            $pid = $this->server->stop($description['pidFile'], $timeout);
+            return CommandResult::success("server stop for pid {$pid} at " . date('Y-m-d H:i:s'));
+        }
+
         // 先停止，再等待全部继承实例锁的进程退出，共用一次时间预算。
-        $deadline = Deadline::after($input->option('timeout'));
-        $pid = $this->server->stop($description['pidFile'], $input->option('force'), $deadline->remaining());
+        $deadline = Deadline::after($timeout);
+        if ($force) {
+            $result = $this->forceStop($description, $deadline);
+            if ($result->exitCode !== 0) {
+                return $result;
+            }
+            $console->line($result->message);
+            $pid = $description['masterPid'];
+        } else {
+            $pid = $this->server->stop($description['pidFile'], $deadline->remaining());
+        }
         $instance->acquire($deadline->remaining());
         $instance->release();
         $console->line("server stopped for pid {$pid}; restarting");
 
-        // 新服务只在旧实例完全退出后初始化，沿用原有启动链和事件。
-        Utility::opCacheClear();
-        Core::getInstance()->initialize($instance->mode);
-        Config::getInstance()->setConf('MAIN_SERVER.SETTING.daemonize', $input->option('d'));
+        // 复用命令执行前已初始化的应用，旧实例退出后才创建新服务。
         return $this->start($input, $console);
     }
 
-    private function reload(Input $input): CommandResult
+    /** 先完整取得快照，再由当前 CLI 发信号，Bridge 本身不执行强杀。 */
+    private function forceStop(array $description, Deadline $deadline): CommandResult
     {
-        $this->server ??= new ServerControlService();
-        $mode = $input->option('mode') ?? 'dev';
-        $config = new Config();
-        $config->loadMode($mode);
-        $description = (new RuntimeInstance($config->tempDir(), $mode))->read();
-        $pidFile = $description['pidFile'];
-        $pid = $this->server->reload($pidFile);
-        return CommandResult::success("reload signal sent to master PID {$pid} for native Swoole Workers only at " . date('Y-m-d H:i:s'));
+        $runtime = $this->runtime ?? Bridge::getInstance()->client();
+        $reply = $runtime->call('serverProcessInfo', timeout: $deadline->remaining(), expectedRunId: $description['runId']);
+        if (!$reply->isSuccess()) {
+            return CommandResult::failure($reply->message ?? 'cannot query server process snapshot');
+        }
+        $results = $this->server->forceStop($reply->data);
+        $failed = false;
+        $lines = ['SIGKILL attempted for snapshot targets; process exit is not confirmed.'];
+        foreach ($results as $row) {
+            $lines[] = "PID {$row['pid']}: {$row['message']}";
+            $failed = $failed || $row['code'] !== 'ok';
+        }
+        return new CommandResult($failed ? 1 : 0, implode(PHP_EOL, $lines), $results);
     }
 
-    private function status(Input $input): CommandResult
+    private function status(): CommandResult
     {
-        // 同一次 watch 复用定位结果；下一次分发（包括相同模式）重新读取配置。
-        if ($this->runtime === null || ($this->runtimeInput !== null && $this->runtimeInput !== $input)) {
-            $this->runtime = Bridge::getInstance()->client($input->option('mode') ?? 'dev');
-            $this->runtimeInput = $input;
-        }
-        $runtime = $this->runtime;
+        $runtime = $this->runtime ?? Bridge::getInstance()->client();
         $reply = $runtime->call('serverStatus');
         if (!$reply->isSuccess()) {
             return CommandResult::failure($reply->message ?? 'cannot query server status');

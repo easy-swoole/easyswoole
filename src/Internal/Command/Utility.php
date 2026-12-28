@@ -10,6 +10,7 @@ namespace EasySwoole\EasySwoole\Internal\Command;
 
 
 
+use Closure;
 use EasySwoole\Command\Console\Text;
 use EasySwoole\EasySwoole\Config;
 use EasySwoole\EasySwoole\SysConst;
@@ -60,6 +61,12 @@ LOGO;
         $displayItem['listen address'] = $conf->getConf('MAIN_SERVER.LISTEN_ADDRESS');
         $displayItem['listen port'] = $conf->getConf('MAIN_SERVER.PORT');
         $data = $conf->getConf('MAIN_SERVER.SETTING');
+        // 状态接口只描述闭包回调，不传递可执行对象，也不修改真实配置。
+        foreach ($data as $key => $value) {
+            if ($value instanceof Closure) {
+                $data[$key] = 'Closure';
+            }
+        }
         $displayItem = $displayItem + $data;
         // 启动和运行侧状态展示共用当前有效 UID，不把数字当作用户名写回配置。
         if (empty($displayItem['user'])) {
@@ -124,6 +131,11 @@ LOGO;
         foreach ($values as $key => $value) {
             if (!$environment && $key === 'start_time') {
                 $value = is_int($value) && $value > 0 ? date('Y-m-d H:i:s', $value) : '-';
+            }
+            // 二进制仅在 Command 展示时转十六进制，Bridge 和结果数据保留原始字节。
+            if (is_string($value) && (($environment && $key === 'package_eof')
+                || !mb_check_encoding($value, 'UTF-8') || str_contains($value, "\0"))) {
+                $value = '0x' . strtoupper(bin2hex($value));
             }
             if (is_bool($value)) {
                 $value = $value ? 'true' : 'false';
