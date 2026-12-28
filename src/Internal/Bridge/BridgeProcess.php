@@ -51,8 +51,9 @@ class BridgeProcess extends AbstractUnixProcess
             if ((!is_int($timeout) && !is_float($timeout)) || !is_finite((float) $timeout) || $timeout <= 0) {
                 throw new InvalidArgumentException('invalid Bridge timeout');
             }
-            // 请求读取已经消耗的时间继续计入调用预算。
+            // 收包时间计入调用预算，已过期的请求不再执行动作。
             $deadline = Deadline::after((float) $timeout, $started);
+            $deadline->remaining();
             if (($request['version'] ?? null) !== RuntimeInstance::PROTOCOL_VERSION
                 || ($request['runId'] ?? null) !== $this->instance->runId) {
                 $reply = BridgeReply::failure('service instance changed or protocol version is unsupported');

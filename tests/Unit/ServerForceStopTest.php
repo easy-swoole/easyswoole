@@ -63,7 +63,8 @@ final class ServerForceStopTest extends FilesystemTestCase
     private function runner(BridgeClient $runtime, ServerControlService $server): CommandRunner
     {
         $runner = new CommandRunner();
-        $runner->registry()->replace(ServerCommand::createDefinition(), static fn () => new ServerCommand($runtime, $server));
+        $registry = $runner->registry();
+        $registry->replace($registry->definition('server'), static fn () => new ServerCommand($runtime, $server));
         return $runner;
     }
 

@@ -23,7 +23,7 @@ class ProcessCommand implements CommandInterface
 {
     public function __construct(private ?BridgeClient $runtime = null) {}
 
-    public static function createDefinition(): CommandDefinition
+    public function definition(): CommandDefinition
     {
         $definition = CommandDefinition::create('process')->description('EasySwoole process manager');
         $definition->action(
@@ -43,11 +43,6 @@ class ProcessCommand implements CommandInterface
                 ->option(Option::flag('force', 'use SIGKILL; default SIGTERM'))
         );
         return $definition;
-    }
-
-    public function definition(): CommandDefinition
-    {
-        return self::createDefinition();
     }
 
     public function execute(Input $input, Console $console): CommandResult
@@ -134,7 +129,7 @@ class ProcessCommand implements CommandInterface
         $now = (int) (microtime(true) * 1000);
         $lines = ['Processes (total: ' . count($rows) . ')'];
         foreach ($groups as $group => $members) {
-            $lines[] = "\n" . preg_replace('/[\x00-\x1f\x7f]/', '?', $group) . ' (' . count($members) . ')';
+            $lines[] = "\n" . preg_replace('/[\x00-\x1f\x7f]/', '?', (string) $group) . ' (' . count($members) . ')';
             foreach ($members as $row) {
                 $lines[] = '  ' . $this->processLabel($row);
                 $lines[] = '    ' . $this->processDetails($row);

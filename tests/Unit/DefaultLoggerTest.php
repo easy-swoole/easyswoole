@@ -24,12 +24,14 @@ final class DefaultLoggerTest extends FilesystemTestCase
         $logger = new DefaultLogger($this->directory, $prefix);
         self::assertTrue($logger->log('first', LogLevelEnum::WARNING, 'app'));
         self::assertTrue($logger->log('second'));
+        self::assertTrue($logger->log('third', LogLevelEnum::INFO, '0'));
         $files = glob($this->directory . '/' . $stem . '*.log');
         self::assertCount(1, $files);
         $contents = file_get_contents($files[0]);
         self::assertMatchesRegularExpression('/\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]\[WARNING\]\[app\]:first\n/', $contents);
         self::assertStringContainsString('[INFO][debug]:second' . "\n", $contents);
-        self::assertSame(2, substr_count($contents, "\n"));
+        self::assertStringContainsString('[INFO][0]:third' . "\n", $contents);
+        self::assertSame(3, substr_count($contents, "\n"));
     }
 
     public function testFileWriteFailureReturnsFalseAndKeepsWarning(): void
@@ -230,6 +232,7 @@ final class DefaultLoggerTest extends FilesystemTestCase
         yield 'double percent' => ['literal %% remains unchanged', 'cli'];
         yield 'trailing percent' => ['progress: 50%', 'cli'];
         yield 'category placeholders' => ['message', 'category-%s-%d'];
+        yield '数字零分类' => ['message', '0'];
     }
 
     #[DataProvider('consoleMessages')]

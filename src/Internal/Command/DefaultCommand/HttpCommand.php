@@ -20,7 +20,7 @@ use RuntimeException;
 /** 复用初始化后的 HTTP 配置与注解组件，检查和构建均不创建服务。 */
 class HttpCommand implements CommandInterface
 {
-    public static function createDefinition(): CommandDefinition
+    public function definition(): CommandDefinition
     {
         return CommandDefinition::create('http')->description('EasySwoole HTTP tools')
             ->action(ActionDefinition::create('check')->description('check HTTP annotation declarations')
@@ -29,11 +29,6 @@ class HttpCommand implements CommandInterface
                 ->option(Option::string('mode', 'run mode, such as --mode=produce', default: 'dev'))
                 ->option(Option::string('output', 'output HTML file; default http-document.html in runtime root')
                     ->validate(static fn ($value) => $value === null || trim($value) !== '' ? true : 'output must not be empty')));
-    }
-
-    public function definition(): CommandDefinition
-    {
-        return self::createDefinition();
     }
 
     public function execute(Input $input, Console $console): CommandResult

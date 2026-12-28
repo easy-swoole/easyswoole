@@ -105,7 +105,8 @@ final class ServerRestartTest extends FilesystemTestCase
             }
         };
         $runner = new CommandRunner();
-        $runner->registry()->replace(ServerCommand::createDefinition(), static fn () => new ServerCommand(server: $server));
+        $registry = $runner->registry();
+        $registry->replace($registry->definition('server'), static fn () => new ServerCommand(server: $server));
         try {
             $result = $runner->dispatch(['server', 'restart', ...$options], $console);
             self::assertSame('stop before creating server', $result->message);
@@ -154,7 +155,8 @@ final class ServerRestartTest extends FilesystemTestCase
         $server = $this->createMock(ServerControlService::class);
         $server->expects(self::never())->method('stop');
         $runner = new CommandRunner();
-        $runner->registry()->replace(ServerCommand::createDefinition(), static fn () => new ServerCommand(server: $server));
+        $registry = $runner->registry();
+        $registry->replace($registry->definition('server'), static fn () => new ServerCommand(server: $server));
         try {
             $result = $runner->dispatch(['server', 'restart']);
             self::assertSame(1, $result->exitCode);
@@ -190,7 +192,8 @@ final class ServerRestartTest extends FilesystemTestCase
             }
         };
         $runner = new CommandRunner();
-        $runner->registry()->replace(ServerCommand::createDefinition(), static fn () => new ServerCommand(server: $server));
+        $registry = $runner->registry();
+        $registry->replace($registry->definition('server'), static fn () => new ServerCommand(server: $server));
         try {
             $result = $runner->dispatch(['server', 'stop', ...$options]);
             self::assertSame(0, $result->exitCode);
@@ -223,7 +226,8 @@ final class ServerRestartTest extends FilesystemTestCase
             }
         };
         $runner = new CommandRunner();
-        $runner->registry()->replace(ServerCommand::createDefinition(), static fn () => new ServerCommand(server: $server));
+        $registry = $runner->registry();
+        $registry->replace($registry->definition('server'), static fn () => new ServerCommand(server: $server));
         try {
             $result = $runner->dispatch(['server', 'restart', '--timeout=.01']);
             self::assertSame(1, $result->exitCode);
@@ -265,7 +269,8 @@ final class ServerRestartTest extends FilesystemTestCase
             protected function pause(): void { $this->time += 16; }
         };
         $runner = new CommandRunner();
-        $runner->registry()->replace(ServerCommand::createDefinition(), static fn () => new ServerCommand(server: $server));
+        $registry = $runner->registry();
+        $registry->replace($registry->definition('server'), static fn () => new ServerCommand(server: $server));
         $exceptionSeen = false;
         $runner->onException(static function () use (&$exceptionSeen): void {
             $exceptionSeen = true;
@@ -317,7 +322,8 @@ final class ServerRestartTest extends FilesystemTestCase
             }
         };
         $runner = new CommandRunner();
-        $runner->registry()->replace(ServerCommand::createDefinition(), static fn () => new ServerCommand(server: $server));
+        $registry = $runner->registry();
+        $registry->replace($registry->definition('server'), static fn () => new ServerCommand(server: $server));
         $result = $runner->dispatch(['server', $action]);
         self::assertSame(1, $result->exitCode);
         self::assertSame('no running server for mode dev', $result->message);

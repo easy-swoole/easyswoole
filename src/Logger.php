@@ -72,11 +72,15 @@ class Logger
 
     public function log(string $msg, LogLevelEnum $logLevel = LogLevelEnum::INFO, string|null $category = null):bool
     {
-        if(!empty($this->logLevel) && !in_array($logLevel, $this->logLevel)){
+        // 过滤、监听器和日志实现使用同一分类，字符串 '0' 也是有效分类。
+        if ($category === null || $category === '') {
+            $category = 'debug';
+        }
+        if ($this->logLevel && !in_array($logLevel, $this->logLevel, true)) {
             return false;
         }
 
-        if (!empty($category) && in_array($category, $this->ignoreCategory)) {
+        if (in_array($category, $this->ignoreCategory, true)) {
             return false;
         }
 
@@ -91,11 +95,13 @@ class Logger
 
     public function console(string $msg, LogLevelEnum $logLevel = LogLevelEnum::INFO, string|null $category = null):bool
     {
-        if($this->displayConsole){
-            return $this->logger->console($msg, $logLevel, $category);
-        }else{
+        if (!$this->displayConsole) {
             return false;
         }
+        if ($category === null || $category === '') {
+            $category = 'debug';
+        }
+        return $this->logger->console($msg, $logLevel, $category);
     }
 
     public function info(string $msg, string|null $category = null):bool

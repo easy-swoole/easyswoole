@@ -16,17 +16,12 @@ use stdClass;
 /** 独立安装命令，项目资源生成后按既有规则保留或覆盖。 */
 class InstallCommand implements CommandInterface
 {
-    public static function createDefinition(): CommandDefinition
+    public function definition(): CommandDefinition
     {
         return CommandDefinition::create('install')
             ->description('EasySwoole framework installation')
             ->metadata('runtime', false)
             ->option(Option::flag('with-examples', 'generate missing HTTP example files without prompting'));
-    }
-
-    public function definition(): CommandDefinition
-    {
-        return self::createDefinition();
     }
 
     public function execute(Input $input, Console $console): CommandResult

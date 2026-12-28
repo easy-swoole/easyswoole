@@ -17,10 +17,11 @@ final class DefaultCommandProvider implements CommandProviderInterface
 {
     public function register(CommandRegistry $registry): void
     {
-        foreach ([InstallCommand::class, ServerCommand::class,
-            ProcessCommand::class, CrontabCommand::class,
-            TaskCommand::class, HttpCommand::class] as $class) {
-            $registry->register($class::createDefinition(), static fn () => new $class());
-        }
+        $registry->add(new InstallCommand());
+        $registry->add(new ServerCommand());
+        $registry->add(new ProcessCommand());
+        $registry->add(new CrontabCommand());
+        $registry->add(new TaskCommand());
+        $registry->add(new HttpCommand());
     }
 }

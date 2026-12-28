@@ -45,9 +45,13 @@ Core::getInstance()->initialize($mode)->createServer()->start();
 
 ### 命令统一初始化
 
+CLI 入口和 Core 构造方法共用 [Environment::clearCache()](src/Internal/Environment.php)。CLI 在加载 `bootstrap.php` 前清理缓存，直接启动 Core 时在加载事件文件前清理。一次启动只清理一次，帮助、安装等跳过应用初始化的命令也执行这一步。
+
 启动和管理同一个服务时，必须能找到同一份运行描述。应用可以在 `EasySwooleEvent::initialize()` 中动态设置 `TEMP_DIR`，因此 `server stop` 等管理命令也要执行这个事件。业务命令和 HTTP 工具同时获得应用注册的依赖与配置。
 
-`bootstrap.php` 先注册命令。输入校验通过后，CommandRunner 按模式调用一次 `Core::initialize()`，再构造和执行命令。`--watch` 只重复查询。帮助、安装、无效输入和显式声明 `runtime=false` 的命令跳过应用初始化。
+CommandRunner 直接注册六个轻量的内置命令实例。第三方命令可在 `bootstrap.php` 中注册实例或延迟工厂。内置管理命令在执行时按当前模式取得 Bridge 客户端。
+
+输入校验通过后，需要运行环境的命令先按模式调用一次 `Core::initialize()`，再执行命令。使用延迟工厂时，工厂在初始化完成后才创建命令实例。`--watch` 只重复查询。帮助、安装、无效输入和显式声明 `runtime=false` 的命令跳过应用初始化。
 
 `dev.php` 等模式文件提供默认值。用户 `initialize()` 返回后，Core 才创建运行目录、定义 `EASYSWOOLE_TEMP_DIR` 和 `EASYSWOOLE_LOG_DIR`，再补齐默认 PID 和日志文件路径。初始化期间通过 `Config` 读取和修改目录。动态路径须在同一模式的各次调用中保持一致。
 
@@ -86,6 +90,8 @@ Bridge、Task 和 Crontab 属于内部管理入口，服务启动和组件换代
 | `task reload --rolling` | 逐个确认旧 PID 消失和新一代 Worker 开始接单 |
 | `crontab runJobNow` | 收到本次执行的回复。等待超时时结果未知，框架不会自动重试 |
 
+Crontab 的 `stop`、`resume` 和 `runJobNow` 保留命令行参数 `--taskName`。单项和多选统一通过 Bridge 的 `targets` 列表提交，一次请求可以操作多个任务。交互选择时，Bridge 先核对服务实例，再按目标复核规则和暂停状态。单项失败不影响后续任务，已完成的操作不回滚。详见[Crontab 调度与立即执行](design.md#crontab-调度与立即执行)。
+
 普通停止、重载和重启的停止阶段无需 Bridge。CLI 先检查实例占用，再读取 PID 文件。锁已释放或检查失败时拒绝发信号，避免使用残留 PID。占用检查本身无法证明 PID 身份。
 
 强制停止依赖一次只读快照。Bridge 临时读取 master、manager PID 和当前登记记录，CLI 按 manager、业务进程、master 的顺序发信号。快照失败时终止操作。未登记、旧代次或并发创建的进程可能残留，需人工确认。详见[快照强杀](design.md#快照强杀)及[完整重启](design.md#完整重启)。
@@ -94,7 +100,9 @@ Bridge、Task 和 Crontab 属于内部管理入口，服务启动和组件换代
 
 业务可在启动前登记动作，客户端按目录与模式调用。每次请求重新读取运行描述，操作先前选中的目标时携带预期实例标识。请求发出后丢失回复意味着结果未知，框架不会自动重试变更。
 
-合法的 Swoole 配置可能含二进制分隔符和闭包。协议第 2 版用四字节网络序长度头加 PHP 序列化保留二进制。回复中的业务数据只接受数组或字符串，`null` 表示没有数据。内置环境快照将直接配置的闭包描述为 `Closure`。十六进制、颜色和表格只在命令展示时生成。详见[帧格式与回复](design.md#帧格式与回复)。
+服务启动和 Bridge 的 `serverStatus` 都通过 `Environment::snapshot()` 采集当前环境。快照保留二进制分隔符，将直接配置的闭包描述为 `Closure`。十六进制、颜色和表格只在命令展示时生成。
+
+协议第 2 版用四字节网络序长度头加 PHP 序列化保留二进制。回复中的业务数据只接受数组或字符串，`null` 表示没有数据。详见[帧格式与回复](design.md#帧格式与回复)。
 
 ### HTTP 请求和工具共用配置
 

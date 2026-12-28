@@ -25,7 +25,7 @@ class DefaultLogger implements LoggerInterface
             $filePath = $this->logDir."/log_{$date}.log";
         }
         $time = date('Y-m-d H:i:s');
-        if(empty($category)){
+        if ($category === null || $category === '') {
             $category = 'debug';
         }
         $str = "[{$time}][{$levelStr}][{$category}]:{$msg}\n";
@@ -40,7 +40,7 @@ class DefaultLogger implements LoggerInterface
     {
         $levelStr = $logLevel->name;
         $time = date('Y-m-d H:i:s');
-        if(empty($category)){
+        if ($category === null || $category === '') {
             $category = 'debug';
         }
         $str = "[{$time}][{$levelStr}][{$category}]:{$msg}";

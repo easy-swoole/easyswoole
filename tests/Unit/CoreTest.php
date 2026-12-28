@@ -55,6 +55,58 @@ final class CoreTest extends FrameworkTestCase
         ];
     }
 
+    public static function shutdownCases(): iterable
+    {
+        yield '正常退出不补记初始化时屏蔽的警告' => ['normal', false, false];
+        yield '默认退出回调记录致命错误' => ['fatal', true, true];
+        yield '自定义退出回调完整接管致命错误' => ['custom', true, false];
+    }
+
+    #[DataProvider('shutdownCases')]
+    public function testShutdownErrorLogging(string $scenario, bool $fatal, bool $logged): void
+    {
+        $this->fixture('runtime/dev.php', '<?php return [];');
+        $this->fixture('runtime/EasySwooleEvent.php', <<<'PHP'
+            <?php
+            namespace EasySwoole\EasySwoole;
+            class EasySwooleEvent {
+                public static function initialize(): void {
+                    @file_get_contents(__DIR__ . '/optional.ini');
+                }
+            }
+            PHP);
+        $script = $this->fixture('runtime/shutdown.php', <<<'PHP'
+            <?php
+            use EasySwoole\Component\Container\Di;
+            use EasySwoole\EasySwoole\Core;
+            use EasySwoole\EasySwoole\SysConst;
+            require $argv[1];
+            if ($argv[2] === 'custom') {
+                Di::getInstance()->set(SysConst::SHUTDOWN_FUNCTION, static function (): void {
+                    echo 'custom shutdown';
+                });
+            }
+            Core::getInstance()->initialize();
+            if ($argv[2] !== 'normal') {
+                throw new RuntimeException('shutdown test failure');
+            }
+            PHP);
+        $process = proc_open([PHP_BINARY, $script, dirname(__DIR__, 2) . '/vendor/autoload.php', $scenario],
+            [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, RUNNING_ROOT);
+        self::assertIsResource($process);
+        $output = stream_get_contents($pipes[1]);
+        fclose($pipes[1]);
+        self::assertSame($fatal, proc_close($process) !== 0, $output);
+        self::assertSame($scenario === 'custom', str_contains($output, 'custom shutdown'), $output);
+        $files = glob(RUNNING_ROOT . '/Log/*.log');
+        self::assertCount($logged ? 1 : 0, $files, $output);
+        if ($logged) {
+            $log = file_get_contents($files[0]);
+            self::assertStringContainsString('[ERROR][trigger]', $log);
+            self::assertStringContainsString('shutdown test failure', $log);
+        }
+    }
+
     public static function dispatcherInitializationModes(): iterable
     {
         yield '首个请求初始化' => [false, false];

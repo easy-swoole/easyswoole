@@ -77,6 +77,23 @@ final class ProcessShowTest extends TestCase
         self::assertSame('offline', $result->message);
     }
 
+    public function testNumericAndNamedGroupsAreDisplayedWithoutChangingData(): void
+    {
+        $rows = [
+            ['processName' => 'worker.0', 'processGroup' => '1001'],
+            ['processName' => 'consumer', 'processGroup' => 'queue'],
+            ['processName' => 'worker.1', 'processGroup' => '1001'],
+        ];
+        $app = new Application();
+        $app->addCommand(new ProcessCommand(new RuntimeStub([BridgeReply::success($rows)])));
+        $result = $app->dispatch(['process', 'show']);
+
+        self::assertSame(0, $result->exitCode, $result->message);
+        self::assertStringContainsString('1001 (2)', $result->message);
+        self::assertStringContainsString('queue (1)', $result->message);
+        self::assertSame($rows, $result->data);
+    }
+
     public function testProcessNamesAndGroupsCannotInjectTerminalControls(): void
     {
         $rows = [['processId' => 'worker', 'pid' => 123, 'generation' => 2,

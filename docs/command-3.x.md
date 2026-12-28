@@ -7,10 +7,10 @@
 ## 分工
 
 - command 组件：命令定义、参数类型转换与校验、帮助、注册、执行、普通输出、实时刷新、选择和确认。
-- 主框架：Core 初始化、Bridge 客户端、server/process/task/crontab/install 命令及业务管理。
+- 主框架负责 Core 初始化、Bridge 客户端和 `install`、`server`、`process`、`crontab`、`task`、`http` 六个内置命令。
 - 其他组件：实现 `CommandInterface` 或提供 `CommandProviderInterface`，由主框架显式注入。
 
-内置命令按顶层 Command 通过 `DefaultCommandProvider` 延迟注册。参考 3.8.1 的组命令组织，每个命令类集中声明多个 action，并在 execute() 中根据 Input::action() 分发到组内方法；ActionDefinition 只描述操作，不要求对应一个 PHP 类。`CommandRunner` 使用 command 的执行中间件处理框架初始化和 `--watch`。帮助和参数错误不会创建命令实例或初始化 Core。
+`DefaultCommandProvider` 通过 `$registry->add(new ServerCommand())` 等方式直接注册内置命令。同一 `CommandRunner` 复用这些实例。组命令在 `definition()` 集中声明多个 action，在 `execute()` 中根据 `Input::action()` 分发。帮助和参数错误会跳过 Core 初始化和第三方延迟工厂。
 
 ## 安装与验证
 
@@ -23,35 +23,40 @@ php bin/easyswoole.php server start --help
 
 ## 注入外部组件命令
 
-在项目 `bootstrap.php` 中注册，早于 Core 初始化：
+在项目 `bootstrap.php` 中注册命令，此时 Core 尚未初始化。
 
 ```php
 use EasySwoole\EasySwoole\Ability\CommandRunner;
 
 CommandRunner::getInstance()->addProvider(new MyComponentCommandProvider());
-// 或者直接注册一个带有构造函数依赖的命令对象：
-CommandRunner::getInstance()->addCommand(new CacheCommand($cacheManager));
+// 构造时无需应用配置的命令可以直接注册实例。
+CommandRunner::getInstance()->addCommand(new HealthCommand());
 ```
 
-Provider 实现：
+如果 `CacheCommand` 的构造函数需要应用初始化时注册的缓存服务，可以在 Provider 中注册延迟工厂。
 
 ```php
 use EasySwoole\Command\Contracts\CommandProviderInterface;
 use EasySwoole\Command\CommandRegistry;
+use EasySwoole\Command\Definition\CommandDefinition;
+use EasySwoole\Command\Definition\Option;
+use EasySwoole\Component\Container\Di;
 
 final class MyComponentCommandProvider implements CommandProviderInterface
 {
     public function register(CommandRegistry $registry): void
     {
-        $registry->register(
-            CacheCommand::createDefinition(),
-            fn () => new CacheCommand(/* 构造业务依赖 */),
+        $definition = CommandDefinition::create('cache')
+            ->description('Cache manager')
+            ->option(Option::string('mode'));
+        $registry->register($definition, static fn () =>
+            new CacheCommand($definition, Di::getInstance()->get('cache'))
         );
     }
 }
 ```
 
-延迟工厂中的依赖可以在执行时准备；注册和读取定义时不要创建连接或初始化应用。需要主框架运行环境的命令或操作在定义中声明 `metadata('runtime', true)`，并可声明 `Option::string('mode')`。普通独立命令无需该标记。
+示例中 `CacheCommand::definition()` 返回构造时传入的定义。运行 `php easyswoole.php cache --mode=produce` 时，框架先初始化 `produce` 环境，再调用工厂取出缓存服务并创建命令。独立命令可在命令或操作定义中声明 `metadata('runtime', false)` 跳过应用初始化。
 
 ## 动态输出和选择
 
@@ -75,7 +80,7 @@ final class MyComponentCommandProvider implements CommandProviderInterface
 
 CommandDefinition::create 只声明顶层名称，通过 action(ActionDefinition::create(...)) 添加操作。选项及位置参数定义在各个 Action 上；独立命令则直接在 CommandDefinition 上声明输入，两种模式不能混用。
 
-execute(Input $input, Console $console) 通过 $input->action() 区分已经解析的操作，独立命令的操作为 null。ServerCommand、ProcessCommand、TaskCommand、CrontabCommand 各自在本类中处理操作，InstallCommand 是独立命令。命令类可直接注入 RuntimeClient 等实际依赖，不增加 action 处理器映射。
+`execute(Input $input, Console $console)` 通过 `$input->action()` 区分已经解析的操作，独立命令的操作为 `null`。ServerCommand、ProcessCommand、TaskCommand、CrontabCommand、HttpCommand 各自在本类中处理操作，InstallCommand 是独立命令。内置管理命令在执行时按当前模式获取 Bridge 客户端。
 
 不带命令时只列出顶层名称和描述；仅输入 server 等命令名时列出其操作及参数；server start --help 只显示 start 的帮助，help server start 也受支持。帮助与参数校验均不创建业务实例、不初始化 Core。未知操作不会回退执行默认逻辑。
 

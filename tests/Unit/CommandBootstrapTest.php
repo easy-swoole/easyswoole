@@ -13,6 +13,7 @@ use EasySwoole\EasySwoole\Core;
 use EasySwoole\EasySwoole\EasySwooleEvent;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerCommand;
 use EasySwoole\EasySwoole\Internal\Command\ServerControlService;
+use EasySwoole\EasySwoole\Internal\Command\Utility;
 use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 use EasySwoole\EasySwoole\SysConst;
 use EasySwoole\EasySwoole\Test\Support\FilesystemTestCase;
@@ -44,7 +45,7 @@ final class CommandBootstrapTest extends FilesystemTestCase
         // 在独立进程中记录清理顺序，测试不依赖本机的 APC 或 OPcache 配置。
         $this->fixture('vendor/autoload.php', str_replace('AUTOLOAD_FILE', $autoload, <<<'PHP'
             <?php
-            namespace EasySwoole\EasySwoole\Internal\Command;
+            namespace EasySwoole\EasySwoole\Internal;
             function function_exists(string $name): bool {
                 return \function_exists(__NAMESPACE__ . '\\' . $name) || \function_exists($name);
             }
@@ -309,6 +310,7 @@ final class CommandBootstrapTest extends FilesystemTestCase
         (new Core())->initialize('produce');
         restore_error_handler();
 
+        self::assertFalse(class_exists(Utility::class, false), '直接初始化 Core 不应加载命令展示类');
         $config = Config::getInstance();
         $eventFile = (new ReflectionClass(EasySwooleEvent::class))->getFileName();
         self::assertSame(realpath($this->directory . '/' . $expectedEventRoot . '/EasySwooleEvent.php'), $eventFile);
@@ -390,7 +392,7 @@ final class CommandBootstrapTest extends FilesystemTestCase
                 $identity->calls[] = ['getpwuid', $uid];
                 return $identity->account;
             }
-            namespace EasySwoole\EasySwoole\Internal\Command;
+            namespace EasySwoole\EasySwoole\Internal;
             function posix_geteuid(): int {
                 return $GLOBALS['serverStartIdentity']->uid;
             }
@@ -399,7 +401,7 @@ final class CommandBootstrapTest extends FilesystemTestCase
         $this->fixture('runtime/EasySwooleEvent.php', '<?php');
         define('EASYSWOOLE_TEMP_DIR', RUNNING_ROOT . '/Temp');
         define('EASYSWOOLE_LOG_DIR', RUNNING_ROOT . '/Log');
-        Core::getInstance();
+        Core::getInstance()->runMode('produce');
         $config = Config::getInstance();
         $config->load(['MAIN_SERVER' => ['SERVER_TYPE' => EASYSWOOLE_WEB_SERVER,
             'LISTEN_ADDRESS' => '127.0.0.1', 'PORT' => 9501, 'SETTING' => []]]);
@@ -424,6 +426,8 @@ final class CommandBootstrapTest extends FilesystemTestCase
             self::assertSame($configuredUser === null ? [['geteuid'], ['getpwuid', 12345]] : [], $identity->calls);
             self::assertSame('stop before creating server', $result->message);
             self::assertCount(1, $console->messages);
+            self::assertMatchesRegularExpression('/main server +: SWOOLE_WEB\s/', $console->messages[0]);
+            self::assertMatchesRegularExpression('/run mode +: produce\s/', $console->messages[0]);
             self::assertMatchesRegularExpression('/user +: ' . preg_quote($expectedUser ?? '12345', '/') . '(?:\s|$)/', $console->messages[0]);
             if ($expectedUser === null) {
                 self::assertArrayNotHasKey('user', $config->getConf('MAIN_SERVER.SETTING'));
@@ -462,7 +466,8 @@ final class CommandBootstrapTest extends FilesystemTestCase
         };
         Di::getInstance()->set(SysConst::SHUTDOWN_FUNCTION, static function (): void {});
         $app = new CommandRunner();
-        $app->registry()->replace(ServerCommand::createDefinition(), static fn () => new ServerCommand(server: $server));
+        $registry = $app->registry();
+        $registry->replace($registry->definition('server'), static fn () => new ServerCommand(server: $server));
         try {
             $result = $app->dispatch(['server', 'reload', '--mode=produce']);
             self::assertSame(0, $result->exitCode);

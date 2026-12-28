@@ -75,13 +75,43 @@ final class LoggerTest extends TestCase
         self::assertSame($logger, $logger->ignoreCategory(['noise']));
         self::assertSame(['noise'], $logger->ignoreCategory());
         self::assertFalse($logger->error('filtered', 'noise'));
+
+        $logger->ignoreCategory(['debug', '0']);
+        self::assertFalse($logger->info('implicit'));
+        self::assertFalse($logger->info('empty', ''));
+        self::assertFalse($logger->info('explicit', 'debug'));
+        self::assertFalse($logger->info('zero', '0'));
+    }
+
+    public static function categories(): iterable
+    {
+        yield '默认分类' => [null, 'debug'];
+        yield '空字符串' => ['', 'debug'];
+        yield '数字零' => ['0', '0'];
+        yield '与 01 严格区分' => ['1', '1'];
+    }
+
+    #[DataProvider('categories')]
+    public function testCategoryIsConsistentAcrossListenerAndOutputs(?string $category, string $expected): void
+    {
+        $handler = $this->createMock(LoggerInterface::class);
+        $handler->expects(self::once())->method('console')->with('message', LogLevelEnum::INFO, $expected)->willReturn(true);
+        $handler->expects(self::once())->method('log')->with('message', LogLevelEnum::INFO, $expected)->willReturn(true);
+        $logger = new Logger($handler);
+        $logger->ignoreCategory(['01']);
+        $categories = [];
+        $logger->onLog()->set('listener', static function ($msg, $level, $category) use (&$categories): void {
+            $categories[] = $category;
+        });
+        self::assertTrue($logger->info('message', $category));
+        self::assertSame([$expected], $categories);
     }
 
     public function testDisabledConsoleStillWritesLogAndReturnsHandlerResult(): void
     {
         $handler = $this->createMock(LoggerInterface::class);
         $handler->expects(self::never())->method('console');
-        $handler->expects(self::once())->method('log')->with('message', LogLevelEnum::INFO, null)->willReturn(false);
+        $handler->expects(self::once())->method('log')->with('message', LogLevelEnum::INFO, 'debug')->willReturn(false);
         $logger = new Logger($handler);
         $notifications = [];
         $logger->onLog()->set('listener', static function ($msg, $level, $category) use (&$notifications): void {
@@ -92,19 +122,20 @@ final class LoggerTest extends TestCase
         self::assertFalse($logger->displayConsole());
         self::assertFalse($logger->info('message'));
         self::assertFalse($logger->console('message'));
-        self::assertSame([['message', LogLevelEnum::INFO, null]], $notifications);
+        self::assertSame([['message', LogLevelEnum::INFO, 'debug']], $notifications);
     }
 
-    public function testDirectConsoleDoesNotNotifyLogListeners(): void
+    #[DataProvider('categories')]
+    public function testDirectConsoleDoesNotNotifyLogListeners(?string $category, string $expected): void
     {
         $handler = $this->createMock(LoggerInterface::class);
-        $handler->expects(self::once())->method('console')->with('message', LogLevelEnum::NOTICE, 'app')->willReturn(true);
+        $handler->expects(self::once())->method('console')->with('message', LogLevelEnum::NOTICE, $expected)->willReturn(true);
         $handler->expects(self::never())->method('log');
         $logger = new Logger($handler);
         $logger->onLog()->set('listener', static function (): void {
             self::fail('直接输出控制台不应触发日志通知');
         });
-        self::assertTrue($logger->console('message', LogLevelEnum::NOTICE, 'app'));
+        self::assertTrue($logger->console('message', LogLevelEnum::NOTICE, $category));
     }
 
     public function testListenerExceptionPropagatesBeforeOutputs(): void

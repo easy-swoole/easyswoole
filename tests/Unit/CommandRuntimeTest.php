@@ -40,7 +40,7 @@ final class CommandRuntimeTest extends TestCase
     }
 
     #[DataProvider('emptyModeCommands')]
-    public function testExplicitEmptyModeFailsBeforeInitializationAndCommandCreation(array $arguments): void
+    public function testExplicitEmptyModeFailsBeforeInitializationAndLazyFactory(array $arguments): void
     {
         $runner = new class extends CommandRunner {
             protected function initializeRuntime(?string $mode): void
@@ -100,6 +100,14 @@ final class CommandRuntimeTest extends TestCase
             self::assertSame([$database, 12], $result->data);
             self::assertSame(['produce'], $runner->modes);
             self::assertSame(1, $created);
+
+            // 同一 Runner 再次分发时，业务工厂仍在本次初始化之后执行。
+            Di::getInstance()->delete('test.command.database');
+            $result = $runner->dispatch(['business', '--id=13']);
+            self::assertSame(0, $result->exitCode);
+            self::assertSame([$database, 13], $result->data);
+            self::assertSame(['produce', 'dev'], $runner->modes);
+            self::assertSame(2, $created);
         } finally {
             Di::getInstance()->delete('test.command.database');
         }

@@ -305,6 +305,15 @@ final class RuntimeIntegration
             return $job !== null && $job['isStop'] === 1 && $job['taskRule'] === '*/2 * * * *';
         }, 'Crontab replacement state');
         $this->check(true, 'Crontab 重启保留暂停和规则');
+        $snapshot = $this->query('crontabInfo');
+        $job = $snapshot['data']['demo'];
+        $target = ['taskName' => 'demo', 'expected' => ['taskRule' => $job['taskRule'], 'isStop' => $job['isStop']]];
+        $reply = $this->query('resumeCrontabRule', ['targets' => [['taskName' => 'missing'], $target]], $snapshot['runId']);
+        $this->check($reply['code'] === 'error' && $reply['data']['missing']['code'] === 'error'
+            && $reply['data']['demo']['code'] === 'ok', 'Crontab 批量恢复时保留失败和成功的逐项结果');
+        $reply = $this->query('stopCrontabRule', ['targets' => [$target]], $snapshot['runId']);
+        $this->check($reply['data']['demo']['message'] === 'selected task has changed'
+            && $this->query('crontabInfo')['data']['demo']['isStop'] === 0, 'Crontab 拒绝使用恢复前的快照暂停任务');
         $bridge = $this->row($this->query('processInfo')['data'], 'easyswoole.bridge');
         $reply = $this->query('processTerminate', ['targets' => [$bridge]], expectedRunId: 'expired-run');
         $this->check($reply['code'] === 'error', '旧 runId 不能控制当前实例');

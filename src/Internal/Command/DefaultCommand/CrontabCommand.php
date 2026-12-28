@@ -22,7 +22,7 @@ class CrontabCommand implements CommandInterface
 {
     public function __construct(private ?BridgeClient $runtime = null) {}
 
-    public static function createDefinition(): CommandDefinition
+    public function definition(): CommandDefinition
     {
         $definition = CommandDefinition::create('crontab')->description('EasySwoole crontab manager');
         $definition->action(
@@ -76,11 +76,6 @@ class CrontabCommand implements CommandInterface
                 ->option(Option::flag('force', 'use SIGKILL; default SIGTERM'))
         );
         return $definition;
-    }
-
-    public function definition(): CommandDefinition
-    {
-        return self::createDefinition();
     }
 
     public function execute(Input $input, Console $console): CommandResult
@@ -143,62 +138,63 @@ class CrontabCommand implements CommandInterface
             'resume' => 'resumeCrontabRule',
             'runJobNow' => 'runCrontabJobNow',
         };
-        $timeout = $action === 'runJobNow' ? 7.0 : 3.0;
         $taskName = $input->option('taskName');
+        $runId = null;
         if ($taskName !== null) {
-            $reply = $runtime->call($bridgeAction, ['taskName' => $taskName], $timeout);
-            return new CommandResult($reply->isSuccess() ? 0 : 1, $reply->message, [
-                $taskName => ['code' => $reply->code, 'message' => $reply->message],
-            ]);
+            $targets = [['taskName' => $taskName]];
+        } else {
+            if (!$console->interactive()) {
+                return CommandResult::failure('interactive selection requires a terminal; pass --taskName');
+            }
+            $snapshot = $runtime->call('crontabInfo');
+            if (!$snapshot->isSuccess()) {
+                return CommandResult::failure($snapshot->message);
+            }
+            if (!is_array($snapshot->data)) {
+                throw new UnexpectedValueException('invalid crontab task list returned by Bridge');
+            }
+            if (!$snapshot->data) {
+                return CommandResult::success('no crontab tasks available', []);
+            }
+            $verb = $action === 'runJobNow' ? 'run now' : $action;
+            $selected = $this->selectTasks($console, $snapshot->data, $verb);
+            if (!$selected) {
+                return CommandResult::success('task selection cancelled', []);
+            }
+            // 交互选择期间服务可能换代，任务的规则和暂停状态也可能改变。
+            $runId = $snapshot->runId;
+            $targets = [];
+            foreach ($selected as $task) {
+                $targets[] = [
+                    'taskName' => $task['taskName'],
+                    'expected' => ['taskRule' => $task['taskRule'], 'isStop' => $task['isStop']],
+                ];
+            }
         }
-        if (!$console->interactive()) {
-            return CommandResult::failure('interactive selection requires a terminal; pass --taskName');
-        }
-        $snapshot = $runtime->call('crontabInfo');
-        if (!$snapshot->isSuccess()) {
-            return CommandResult::failure($snapshot->message);
-        }
-        if (!is_array($snapshot->data)) {
-            throw new UnexpectedValueException('invalid crontab task list returned by Bridge');
-        }
-        if (!$snapshot->data) {
-            return CommandResult::success('no crontab tasks available', []);
-        }
-        $choices = [];
-        foreach ($snapshot->data as $name => $task) {
-            $task['taskName'] = (string) $name;
-            $choices[] = $task;
-        }
-        $verb = $action === 'runJobNow' ? 'run now' : $action;
-        $selected = $this->selectTasks($console, $choices, $verb);
-        if (!$selected) {
-            return CommandResult::success('task selection cancelled', []);
-        }
-        $names = implode(', ', array_map(Utility::formatCrontabLabel(...), $selected));
-        if (!$console->confirm(ucfirst($verb) . " tasks: {$names}?")) {
-            return CommandResult::success('task selection cancelled', []);
-        }
-        $expected = [];
-        foreach ($selected as $task) {
-            $expected[$task['taskName']] = ['taskRule' => $task['taskRule'], 'isStop' => $task['isStop']];
-        }
-        $reply = $runtime->call($bridgeAction, [
-            'taskNames' => array_column($selected, 'taskName'),
-            'expected' => $expected,
-        ], $action === 'runJobNow' ? $timeout * count($selected) : $timeout, expectedRunId: $snapshot->runId);
+
+        $timeout = $action === 'runJobNow' ? 7.0 * count($targets) : 3.0;
+        $reply = $runtime->call($bridgeAction, ['targets' => $targets], $timeout, expectedRunId: $runId);
         $messages = [];
         foreach ($reply->data ?? [] as $name => $row) {
-            $messages[] = $name . ': ' . $row['message'];
+            $messages[] = $taskName === null ? $name . ': ' . $row['message'] : $row['message'];
         }
         return new CommandResult($reply->isSuccess() ? 0 : 1,
             $messages ? implode(PHP_EOL, $messages) : $reply->message, $reply->data);
     }
 
-    private function selectTasks(Console $console, array $choices, string $verb): array
+    private function selectTasks(Console $console, array $tasks, string $verb): array
     {
-        $items = array_map(static fn (array $row) => new Choice($row['taskName'],
-            Utility::formatCrontabLabel($row), $row, Utility::formatCrontabDetails($row)), $choices);
-        return $console->select("Select crontab tasks to {$verb}:", $items, multiple: true)->values();
+        $items = [];
+        foreach ($tasks as $name => $task) {
+            $task['taskName'] = (string) $name;
+            $items[] = new Choice($task['taskName'], Utility::formatCrontabLabel($task), $task, Utility::formatCrontabDetails($task));
+        }
+        $selected = $console->select("Select crontab tasks to {$verb}:", $items, multiple: true)->values();
+        if (!$selected) {
+            return [];
+        }
+        $names = implode(', ', array_map(Utility::formatCrontabLabel(...), $selected));
+        return $console->confirm(ucfirst($verb) . " tasks: {$names}?") ? $selected : [];
     }
 
     private function allTasks(Input $input, BridgeClient $runtime): CommandResult

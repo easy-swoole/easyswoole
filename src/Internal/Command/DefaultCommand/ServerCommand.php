@@ -18,6 +18,7 @@ use EasySwoole\EasySwoole\Runtime\BridgeClient;
 use EasySwoole\EasySwoole\Internal\Command\ServerControlService;
 use EasySwoole\EasySwoole\Internal\Command\Utility;
 use EasySwoole\EasySwoole\Internal\Deadline;
+use EasySwoole\EasySwoole\Internal\Environment;
 use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 use UnexpectedValueException;
 
@@ -29,7 +30,7 @@ class ServerCommand implements CommandInterface
         private ?ServerControlService $server = null,
     ) {}
 
-    public static function createDefinition(): CommandDefinition
+    public function definition(): CommandDefinition
     {
         $definition = CommandDefinition::create('server')->description('EasySwoole server manager');
         $definition->action(
@@ -70,11 +71,6 @@ class ServerCommand implements CommandInterface
         return $definition;
     }
 
-    public function definition(): CommandDefinition
-    {
-        return self::createDefinition();
-    }
-
     public function execute(Input $input, Console $console): CommandResult
     {
         return match ($input->action()) {
@@ -100,7 +96,7 @@ class ServerCommand implements CommandInterface
                 $conf->setConf('MAIN_SERVER.SETTING.user', $user['name']);
             }
         }
-        $displayItem = Utility::generateEnv(Config::getInstance(), Core::getInstance()->runMode());
+        $displayItem = Environment::snapshot($conf, Core::getInstance()->runMode());
         $msg = Utility::easySwooleLog() . "\nEnvironment\n";
         $msg .= Utility::formatStatusSection($displayItem, true) . "\n";
         $console->line(rtrim($msg));

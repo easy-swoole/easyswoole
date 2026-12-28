@@ -14,30 +14,31 @@ use PHPUnit\Framework\TestCase;
 
 final class DefaultCommandTest extends TestCase
 {
-    public function testBuiltInCommandDefinitionsAndFactoriesAreComplete(): void
+    public function testBuiltInCommandsKeepTheirDefinitionsAndReuseRegisteredInstances(): void
     {
-        $app = new Application(); $app->addProvider(new DefaultCommandProvider());
+        $registry = (new CommandRunner())->registry();
         $expected = ['install', 'http check', 'http build-doc', 'server start', 'server stop', 'server restart', 'server reload', 'server status',
             'process show', 'process kill', 'task show', 'task reload', 'crontab show', 'crontab stop',
             'crontab stopAll', 'crontab resume', 'crontab resumeAll', 'crontab runJobNow',
             'crontab setCrontabRule', 'crontab reload'];
         $actual = [];
-        foreach ($app->registry()->definitions() as $definition) {
-            if (!$definition->hasActions()) { $actual[] = $definition->name; }
-            foreach ($definition->actions() as $action) { $actual[] = $definition->name . ' ' . $action->name; }
-        }
-        sort($expected); sort($actual);
-        self::assertSame($expected, $actual);
-        foreach (array_keys($app->registry()->definitions()) as $name) {
-            self::assertInstanceOf(CommandInterface::class, $app->registry()->create($name));
-            self::assertNotSame('', $app->registry()->definitions()[$name]->summary());
-            foreach ($app->registry()->definitions()[$name]->actions() as $action) {
+        foreach ($registry->definitions() as $name => $definition) {
+            self::assertSame($registry->create($name), $registry->create($name), $name);
+            self::assertNotSame('', $definition->summary());
+            if (!$definition->hasActions()) {
+                $actual[] = $name;
+            }
+            foreach ($definition->actions() as $action) {
+                $actual[] = $name . ' ' . $action->name;
                 self::assertNotSame('', $action->summary());
             }
         }
+        sort($expected);
+        sort($actual);
+        self::assertSame($expected, $actual);
     }
 
-    public function testInvalidInputDoesNotInitializeFrameworkOrCreateCommands(): void
+    public function testInvalidInputSkipsInitializationAndLazyFactories(): void
     {
         $app = new class extends CommandRunner {
             public int $initializations = 0;
@@ -60,7 +61,7 @@ final class DefaultCommandTest extends TestCase
         self::assertSame(0, $app->initializations);
     }
 
-    public function testServerTimeoutRejectsInvalidInputBeforeCreatingCommand(): void
+    public function testServerTimeoutRejectsInvalidInputBeforeCallingFactory(): void
     {
         $app = new Application();
         $app->addProvider(new DefaultCommandProvider());
@@ -122,7 +123,7 @@ final class DefaultCommandTest extends TestCase
         self::assertSame(['mode'], array_keys($reload->options()));
     }
 
-    public function testHelpListsCommandsGroupsAndActionsWithoutInitializingOrCreatingCommands(): void
+    public function testHelpListsCommandsGroupsAndActionsWithoutInitializationOrLazyFactories(): void
     {
         $app = new class extends CommandRunner {
             public int $initializations = 0;

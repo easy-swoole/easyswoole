@@ -19,7 +19,7 @@ use EasySwoole\EasySwoole\AbstractInterface\Log\LoggerInterface;
 use EasySwoole\EasySwoole\AbstractInterface\Log\TriggerLocation;
 use EasySwoole\EasySwoole\Internal\Bridge\BaseService;
 use EasySwoole\EasySwoole\Internal\Bridge\BridgeProcess;
-use EasySwoole\EasySwoole\Internal\Command\Utility;
+use EasySwoole\EasySwoole\Internal\Environment;
 use EasySwoole\EasySwoole\Internal\Http\Dispatcher;
 use EasySwoole\EasySwoole\Runtime\EventRegister;
 use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
@@ -69,7 +69,7 @@ class Core
 
     public function __construct()
     {
-        Utility::opCacheClear();
+        Environment::clearCache();
         defined('SWOOLE_VERSION') or define('SWOOLE_VERSION', intval(phpversion('swoole')));
         defined('IN_PHAR') or define('IN_PHAR', extension_loaded('phar') && boolval(Phar::running(false)));
         defined('RUNNING_ROOT') or define('RUNNING_ROOT', realpath(getcwd()));
@@ -224,7 +224,10 @@ class Core
         if (!is_callable($func)) {
             $func = function () {
                 $error = error_get_last();
-                if (!empty($error)) {
+                // 最后一次错误可能是初始化时已屏蔽的警告，退出时只记录致命错误。
+                if ($error !== null && in_array($error['type'], [
+                    E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR,
+                ], true)) {
                     $l = new TriggerLocation();
                     $l->setFile($error['file']);
                     $l->setLine($error['line']);

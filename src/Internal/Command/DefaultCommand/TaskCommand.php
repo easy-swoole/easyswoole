@@ -28,7 +28,7 @@ class TaskCommand implements CommandInterface
 
     public function __construct(private ?BridgeClient $runtime = null) {}
 
-    public static function createDefinition(): CommandDefinition
+    public function definition(): CommandDefinition
     {
         $definition = CommandDefinition::create('task')->description('EasySwoole Task worker manager');
         $definition->action(
@@ -49,11 +49,6 @@ class TaskCommand implements CommandInterface
                     ? true : '--timeout requires --rolling')
         );
         return $definition;
-    }
-
-    public function definition(): CommandDefinition
-    {
-        return self::createDefinition();
     }
 
     public function execute(Input $input, Console $console): CommandResult

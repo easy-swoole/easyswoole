@@ -83,6 +83,8 @@ final class DefaultTriggerTest extends TestCase
     public static function throwableCategories(): iterable
     {
         yield '默认分类' => [null, 'trigger'];
+        yield '空字符串' => ['', 'trigger'];
+        yield '数字零分类' => ['0', '0'];
         yield '自定义分类' => ['custom', 'custom'];
     }
 

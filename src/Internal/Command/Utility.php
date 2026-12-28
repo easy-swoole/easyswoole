@@ -8,12 +8,7 @@
 
 namespace EasySwoole\EasySwoole\Internal\Command;
 
-
-
-use Closure;
 use EasySwoole\Command\Console\Text;
-use EasySwoole\EasySwoole\Config;
-use EasySwoole\EasySwoole\SysConst;
 
 class Utility
 {
@@ -30,72 +25,6 @@ class Utility
                          |___/
 
 LOGO;
-    }
-
-    public static function generateEnv(Config $conf,string $runMode)
-    {
-        $serverType = $conf->getConf('MAIN_SERVER.SERVER_TYPE');
-        $displayItem = [];
-        switch ($serverType) {
-            case EASYSWOOLE_SERVER:
-            {
-                $serverType = 'SWOOLE_SERVER';
-                break;
-            }
-            case EASYSWOOLE_WEB_SERVER:
-            {
-                $serverType = 'SWOOLE_WEB';
-                break;
-            }
-            case EASYSWOOLE_WEB_SOCKET_SERVER:
-            {
-                $serverType = 'SWOOLE_WEB_SOCKET';
-                break;
-            }
-            default:
-            {
-                $serverType = 'UNKNOWN';
-            }
-        }
-        $displayItem['main server'] = $serverType;
-        $displayItem['listen address'] = $conf->getConf('MAIN_SERVER.LISTEN_ADDRESS');
-        $displayItem['listen port'] = $conf->getConf('MAIN_SERVER.PORT');
-        $data = $conf->getConf('MAIN_SERVER.SETTING');
-        // 状态接口只描述闭包回调，不传递可执行对象，也不修改真实配置。
-        foreach ($data as $key => $value) {
-            if ($value instanceof Closure) {
-                $data[$key] = 'Closure';
-            }
-        }
-        $displayItem = $displayItem + $data;
-        // 启动和运行侧状态展示共用当前有效 UID，不把数字当作用户名写回配置。
-        if (empty($displayItem['user'])) {
-            $displayItem['user'] = (string) posix_geteuid();
-        }
-        $displayItem['swoole version'] = phpversion('swoole');
-        $displayItem['php version'] = phpversion();
-        $displayItem['easyswoole version'] = SysConst::EASYSWOOLE_VERSION;
-        $displayItem['run mode'] = $runMode;
-        $displayItem['temp dir'] = EASYSWOOLE_TEMP_DIR;
-        $displayItem['log dir'] = EASYSWOOLE_LOG_DIR;
-        return $displayItem;
-    }
-
-    /** CLI 入口和直接启动 Core 共用，同一次启动只清理一次。 */
-    public static function opCacheClear(): void
-    {
-        static $cleared = false;
-        if ($cleared) {
-            return;
-        }
-        $cleared = true;
-
-        if (function_exists('apc_clear_cache')) {
-            apc_clear_cache();
-        }
-        if (function_exists('opcache_reset')) {
-            opcache_reset();
-        }
     }
 
     public static function formatMemory(mixed $bytes): string

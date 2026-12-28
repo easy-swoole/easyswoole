@@ -47,7 +47,8 @@ final class CliInteractionTest extends FilesystemTestCase
                 }
             });
             // 使用真实安装逻辑，仅跳过依赖环境中的 Composer 子命令。
-            $runner->registry()->replace(InstallCommand::createDefinition(), static fn () => new class extends InstallCommand {
+            $registry = $runner->registry();
+            $registry->replace($registry->definition('install'), static fn () => new class extends InstallCommand {
                 protected function dumpAutoload(): ?int { return 0; }
             });
             PHP);

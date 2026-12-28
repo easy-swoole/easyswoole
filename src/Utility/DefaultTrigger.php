@@ -33,7 +33,7 @@ class DefaultTrigger implements TriggerInterface
 
     public function throwable(Throwable $throwable,string|null $category = null)
     {
-        if(empty($category)){
+        if ($category === null || $category === '') {
             $category = 'trigger';
         }
         // 从外层到根因保留摘要，默认日志不展开调用栈。

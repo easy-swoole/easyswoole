@@ -178,6 +178,39 @@ final class BridgeClientTest extends FrameworkTestCase
         self::assertSame([$reply], $service->replies);
     }
 
+    public function testRequestExpiringDuringReceiveDoesNotDispatchAction(): void
+    {
+        $instance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'dev');
+        $bridge = new Bridge();
+        $calls = 0;
+        $bridge->register('app.change', static function (array $arguments) use (&$calls): BridgeReply {
+            ++$calls;
+            return BridgeReply::success();
+        });
+        $accept = $this->acceptor($instance, $bridge, $this->createStub(BaseService::class));
+        $payload = serialize([
+            'version' => RuntimeInstance::PROTOCOL_VERSION, 'runId' => $instance->runId,
+            'action' => 'app.change', 'arguments' => [], 'timeout' => .005,
+        ]);
+        $client = new BridgeClient(EASYSWOOLE_TEMP_DIR, 'dev');
+        $client->run(static function () use ($accept, $payload): void {
+            [$server, $peer] = swoole_coroutine_socketpair(AF_UNIX, SOCK_STREAM, 0);
+            // 先发送长度头，等请求时限耗尽后再补齐正文。
+            $peer->sendAll(pack('N', strlen($payload)));
+            Coroutine::create(static function () use ($peer, $payload): void {
+                Coroutine::sleep(.02);
+                $peer->sendAll($payload);
+            });
+            try {
+                $accept($server);
+                self::fail('接收期间过期的请求应被拒绝');
+            } catch (RuntimeException $error) {
+                self::assertSame('operation timed out', $error->getMessage());
+            }
+        });
+        self::assertSame(0, $calls, '请求过期后不应开始执行动作');
+    }
+
     public function testTerminationDoesNotRunWhenReplyCannotBeSentWithinBudget(): void
     {
         $instance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'dev');
@@ -255,8 +288,9 @@ final class BridgeClientTest extends FrameworkTestCase
     }
 
     #[DataProvider('commandGroups')]
-    public function testManagementUsesInitializedDirectoryAndMode(string $group, string $action, string $bridgeAction, array $data): void
+    public function testReusedManagementCommandUsesCurrentInitializedMode(string $group, string $action, string $bridgeAction, array $data): void
     {
+        $this->fixture('runtime/dev.php', '<?php return [];');
         $this->fixture('runtime/produce.php', '<?php return ["TEMP_DIR" => RUNNING_ROOT . "/unused"];');
         $this->fixture('runtime/EasySwooleEvent.php', <<<'PHP'
             <?php
@@ -268,18 +302,21 @@ final class BridgeClientTest extends FrameworkTestCase
             }
             PHP);
         Di::getInstance()->set(SysConst::SHUTDOWN_FUNCTION, static function (): void {});
-        $instance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'produce');
-        $this->withServer($instance, static function (Socket $connection) use ($bridgeAction, $instance, $data): void {
-            $request = Protocol::receive($connection, Deadline::after(1));
-            self::assertSame($bridgeAction, $request['action']);
-            self::assertSame($instance->runId, $request['runId']);
-            Protocol::send($connection, ['code' => 'ok', 'runId' => $instance->runId, 'data' => $data], Deadline::after(1));
-        }, static function () use ($group, $action): void {
-            $result = (new CommandRunner())->dispatch([$group, $action, '--mode=produce']);
-            restore_error_handler();
-            self::assertSame(0, $result->exitCode, $result->message ?? '');
-            self::assertSame(EASYSWOOLE_TEMP_DIR, Config::getInstance()->tempDir());
-        });
+        $runner = new CommandRunner();
+        foreach (['produce', 'dev'] as $mode) {
+            $instance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, $mode);
+            $this->withServer($instance, static function (Socket $connection) use ($bridgeAction, $instance, $data): void {
+                $request = Protocol::receive($connection, Deadline::after(1));
+                self::assertSame($bridgeAction, $request['action']);
+                self::assertSame($instance->runId, $request['runId']);
+                Protocol::send($connection, ['code' => 'ok', 'runId' => $instance->runId, 'data' => $data], Deadline::after(1));
+            }, static function () use ($runner, $group, $action, $mode): void {
+                $result = $runner->dispatch([$group, $action, '--mode=' . $mode]);
+                restore_error_handler();
+                self::assertSame(0, $result->exitCode, $result->message ?? '');
+                self::assertSame(EASYSWOOLE_TEMP_DIR, Config::getInstance()->tempDir());
+            });
+        }
     }
 
     public function testForceStopDoesNotReusePreviousStatusModeClient(): void

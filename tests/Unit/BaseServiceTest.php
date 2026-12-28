@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace EasySwoole\EasySwoole\Test\Unit;
 
 use EasySwoole\Crontab\JobInterface;
+use EasySwoole\Crontab\Protocol\Response;
 use EasySwoole\Command\Application;
 use EasySwoole\EasySwoole\Config as FrameworkConfig;
 use EasySwoole\EasySwoole\Core;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\ServerCommand;
+use EasySwoole\EasySwoole\Internal\Command\Utility;
 use EasySwoole\EasySwoole\Test\Support\RuntimeStub;
 use EasySwoole\EasySwoole\Ability\Bridge;
 use EasySwoole\EasySwoole\Ability\Crontab;
@@ -49,13 +51,13 @@ final class BaseServiceTest extends FrameworkTestCase
     {
         $functions = $this->fixture('status-identity.php', <<<'PHP'
             <?php
-            namespace EasySwoole\EasySwoole\Internal\Command;
+            namespace EasySwoole\EasySwoole\Internal;
             function posix_geteuid(): int {
                 return 23456;
             }
             PHP);
         require $functions;
-        Core::getInstance();
+        Core::getInstance()->runMode('produce');
         define('EASYSWOOLE_LOG_DIR', $this->directory . '/log');
         $settings = $user === null ? [] : ['user' => $user];
         $config = FrameworkConfig::getInstance();
@@ -66,6 +68,9 @@ final class BaseServiceTest extends FrameworkTestCase
         $service = new BaseService(new ProcessRegistry(), $server, new TaskManager(), new Crontab());
         $reply = $this->dispatch($service, 'serverStatus');
         self::assertTrue($reply->isSuccess());
+        self::assertFalse(class_exists(Utility::class, false), 'Bridge 查询环境不应加载命令展示类');
+        self::assertSame('SWOOLE_WEB', $reply->data['env']['main server']);
+        self::assertSame('produce', $reply->data['env']['run mode']);
         self::assertSame($expectedUser, $reply->data['env']['user']);
 
         $app = new Application();
@@ -167,12 +172,54 @@ final class BaseServiceTest extends FrameworkTestCase
         $cron->register($job);
         $cron->schedulerTable()->set('one', ['taskName' => 'one', 'taskRule' => '* * * * *']);
         $service = new BaseService(new ProcessRegistry(), new Server('127.0.0.1', 0, SWOOLE_BASE), new TaskManager(), $cron);
-        $reply = $this->dispatch($service, 'stopCrontabRule', ['taskNames' => ['one', 'missing']]);
+        $state = ['taskRule' => '* * * * *', 'isStop' => 0];
+        $reply = $this->dispatch($service, 'stopCrontabRule', ['targets' => [
+            ['taskName' => 'missing'],
+            ['taskName' => 'one', 'expected' => $state],
+        ]]);
         self::assertFalse($reply->isSuccess());
         self::assertSame('ok', $reply->data['one']['code']);
         self::assertSame('error', $reply->data['missing']['code']);
         self::assertSame(1, $cron->schedulerTable()->get('one', 'needRestJobTimer'));
         self::assertSame(0, $cron->schedulerTable()->get('one', 'taskNextRunTime'));
+
+        // 暂停状态或规则改变后，旧选择不能恢复任务。
+        foreach ([$state, ['taskRule' => '0 * * * *', 'isStop' => 1]] as $expected) {
+            $reply = $this->dispatch($service, 'resumeCrontabRule', ['targets' => [
+                ['taskName' => 'one', 'expected' => $expected],
+            ]]);
+            self::assertFalse($reply->isSuccess());
+            self::assertSame(['one' => ['code' => 'error', 'message' => 'selected task has changed']], $reply->data);
+            self::assertSame(1, $cron->schedulerTable()->get('one', 'isStop'));
+        }
+        $reply = $this->dispatch($service, 'resumeCrontabRule', ['targets' => [['taskName' => 'one']]]);
+        self::assertTrue($reply->isSuccess());
+        self::assertSame(['one' => ['code' => 'ok', 'message' => 'crontab job [one] updated']], $reply->data);
+        self::assertSame(0, $cron->schedulerTable()->get('one', 'isStop'));
+    }
+
+    public function testRunNowKeepsPerTargetFailuresAndContinuesAfterTimeout(): void
+    {
+        $cron = $this->createMock(Crontab::class);
+        $cron->expects(self::exactly(4))->method('rightNow')->willReturnCallback(
+            static fn (string $name): Response => match ($name) {
+                'missing' => throw new LogicException('missing job'),
+                'timeout' => (new Response())->setStatus(Response::STATUS_PACKAGE_READ_TIMEOUT),
+                'failed' => (new Response())->setStatus(Response::STATUS_JOB_EXEC_ERROR)->setMsg('job failed'),
+                'done' => (new Response())->setStatus(Response::STATUS_OK),
+            }
+        );
+        $service = new BaseService(new ProcessRegistry(), new Server('127.0.0.1', 0, SWOOLE_BASE), new TaskManager(), $cron);
+        $reply = $this->dispatch($service, 'runCrontabJobNow', ['targets' => [
+            ['taskName' => 'missing'], ['taskName' => 'timeout'], ['taskName' => 'failed'], ['taskName' => 'done'],
+        ]]);
+        self::assertSame('error', $reply->code);
+        self::assertSame([
+            'missing' => ['code' => 'error', 'message' => 'missing job'],
+            'timeout' => ['code' => 'unknown', 'message' => 'crontab reply timed out; execution result is unknown'],
+            'failed' => ['code' => 'error', 'message' => 'job failed'],
+            'done' => ['code' => 'ok', 'message' => 'crontab job [done] completed'],
+        ], $reply->data);
     }
 
     public function testBridgeTerminationIsDeferredUntilReplyAndRechecksGeneration(): void

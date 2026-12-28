@@ -21,6 +21,7 @@
 | [ServerManager](src/ServerManager.php) | 创建主服务及附属监听，绑定最终事件列表并启动，原生启动调用结束后关闭实例锁句柄 |
 | [Ability](src/Ability/) | 提供 `CommandRunner`、`Bridge`、`ProcessRegistry`、`TaskManager`、`Crontab` 的全局入口 |
 | [Runtime](src/Runtime/) | 提供事件注册器、服务实例文件管理、Bridge 客户端和回复类型 |
+| [Internal/Environment](src/Internal/Environment.php) | 入口清理缓存，启动与状态查询共用环境快照逻辑 |
 | [Internal/Command](src/Internal/Command/) | 定义内置组命令，组织交互、服务控制和输出 |
 | [Internal/Bridge](src/Internal/Bridge/) | `Protocol` 编解码，`BridgeProcess` 处理连接，`BaseService` 执行内置动作 |
 | [Internal/Http](src/Internal/Http/) | 提供使用框架默认控制器配置的 Dispatcher 单例 |
@@ -52,6 +53,8 @@ start()               命名进程 → 绑定最终事件 → 启动 Swoole
 默认 onShutdown       按 runId 清理本次运行描述，继续持锁
 原生 start() 返回     Swoole 已清理 PID 文件，ServerManager 关闭实例锁句柄
 ```
+
+CLI 在加载 Composer 后、执行 `bootstrap.php` 前调用 `Environment::clearCache()`。直接启动时，Core 构造方法在加载事件文件前调用同一方法。方法通过局部静态变量确保一次启动只清理一次，按顺序调用可用的 `apc_clear_cache()` 和 `opcache_reset()`。
 
 `runId` 在 fork 前生成。Worker 启动后登记自身。各组件按自己的生命周期建立状态。`Core::start()` 和装配后直接调用 `ServerManager::start()` 共用同一套锁释放逻辑。
 
@@ -128,12 +131,14 @@ require __DIR__ . '/vendor/bin/easyswoole.php';
 ### 注册和执行顺序
 
 ```text
-确定根目录并加载 Composer → 加载 bootstrap.php → 注册命令
+确定根目录并加载 Composer → 清理缓存 → 加载 bootstrap.php → 注册命令
 → 解析并校验输入 → 选择模式 → 按 runtime 决定是否初始化
-→ 调用延迟工厂 → execute()
+→ 取已注册的实例或调用延迟工厂 → execute()
 ```
 
-[CommandRunner](src/Ability/CommandRunner.php) 继承 Command 组件的 Application。项目可在 `bootstrap.php` 中通过 `CommandRunner::getInstance()->addProvider(...)` 注册组件命令。帮助也会加载 bootstrap，因此此处只做轻量注册。依赖数据库等初始化资源的构造逻辑放进延迟工厂，业务检查放入 `execute()`。
+[CommandRunner](src/Ability/CommandRunner.php) 继承 Command 组件的 Application。构造时由 [DefaultCommandProvider](src/Internal/Command/DefaultCommandProvider.php) 通过 `CommandRegistry::add()` 直接注册六个内置命令。同一个 Runner 复用这些实例，管理命令在执行时按当前模式取得 Bridge 客户端。
+
+项目可在 `bootstrap.php` 中通过 `CommandRunner::getInstance()->addProvider(...)` 注册组件命令。构造时依赖数据库等初始化资源的命令使用 `CommandRegistry::register($definition, $factory)`。帮助和输入校验失败都不会调用工厂。一次分发中的 `--watch` 刷新复用同一个实例，下次分发重新调用工厂。
 
 `runtime` 元数据的优先级是动作、命令、默认 `true`。命令复用已绑定的 `mode`，缺省取 `dev`。自定义命令如需选择环境，应在定义中声明 `mode` 选项。
 
@@ -280,7 +285,7 @@ Reporter 和定时器 ID 是回调共享的局部变量，每个 Worker 独立�
 
 ### 命令清单
 
-下表省略 `php easyswoole.php` 前缀。除 `install` 外，所有内置动作都支持 `--mode`，默认 `dev`。[DefaultCommandProvider](src/Internal/Command/DefaultCommandProvider.php) 注册命令定义和延迟工厂。每组用一个实现 `CommandInterface` 的类集中定义动作，通过 `Input::action()` 分发。
+下表省略 `php easyswoole.php` 前缀。除 `install` 外，所有内置动作都支持 `--mode`，默认 `dev`。每组命令在 `definition()` 中集中声明动作，在 `execute()` 中通过 `Input::action()` 分发。
 
 | 命令 | 其他选项 | 行为 |
 | --- | --- | --- |
@@ -408,7 +413,35 @@ CLI 按 Worker 索引逐个执行滚动重启。
 
 暂停只影响后续调度。正在执行的 Job 会继续运行，用户仍能手动执行。Scheduler 换代沿用同一服务共享表中的暂停状态、动态规则、次数及错误记录。完整服务重启重新准备共享资源。
 
-[CrontabCommand](src/Internal/Command/DefaultCommand/CrontabCommand.php) 将 `stop`、`resume`、`runJobNow` 的单项和多选结果统一为按任务名索引的 `code`、`message`。多选提交时附带选中时的规则和暂停状态，运行侧逐项复核，保留失败与 `unknown`。
+#### 单项与多选共用 targets
+
+[CrontabCommand](src/Internal/Command/DefaultCommand/CrontabCommand.php) 调用 `stopCrontabRule`、`resumeCrontabRule`、`runCrontabJobNow` 时统一提交非空的 `targets` 列表。直接调用这三个 Bridge 动作的代码也需使用该格式。原来的顶层 `taskName`、`taskNames` 和 `expected` 参数已移除。
+
+- 显式传入 `--taskName=demo` 时直接提交 `['targets' => [['taskName' => 'demo']]]`，无需查询任务列表。
+- 交互选择时先查询 `crontabInfo`。确认后一次提交所有目标，即使只选中一项，也携带快照的 `runId` 和该项的 `expected`。
+
+```php
+use EasySwoole\EasySwoole\Ability\Bridge;
+
+// 应用初始化后，假设从查询结果中选中了 demo 和 report。
+$client = Bridge::getInstance()->client();
+$snapshot = $client->call('crontabInfo');
+$targets = [];
+foreach (['demo', 'report'] as $name) {
+    $task = $snapshot->data[$name];
+    $targets[] = [
+        'taskName' => $name,
+        'expected' => ['taskRule' => $task['taskRule'], 'isStop' => $task['isStop']],
+    ];
+}
+$reply = $client->call('stopCrontabRule', ['targets' => $targets], expectedRunId: $snapshot->runId);
+```
+
+服务已换代时，Bridge 拒绝整次请求。[BaseService](src/Internal/Bridge/BaseService.php) 按提交顺序逐项处理。若某个目标带有 `expected`，执行前先比对当前规则和暂停状态。任务已消失、状态不符或执行抛出异常时，该项记为 `error` 并继续处理下一项。
+
+Bridge 和命令的 `data` 均按任务名索引，每项包含 `code` 和 `message`。全部为 `ok` 时整体成功。任一项为 `error` 或 `unknown` 时，Bridge 整体返回 `error`，命令退出码为 1，保留各项原始结果。命令行显式指定任务时直接显示该项消息，交互选择时逐行显示任务名与消息。
+
+`stopAllCrontabRule` 和 `resumeAllCrontabRule` 直接操作全部任务。`setCrontabRule` 仍使用单项参数 `taskName` 和 `taskRule`。
 
 `runJobNow` 收到的回复反映 `Job::run()` 的执行结果。组件连接与接收各自有 3 秒等待，CLI 给单项 Bridge 请求 7 秒，多选按目标数累加。超时不会中断已经开始的 Job，结果未知时不自动重试。
 
@@ -503,7 +536,9 @@ $packet = pack('N', strlen($payload)) . $payload;
 
 [BridgeReply](src/Runtime/BridgeReply.php) 的构造器、`success()` 和 `failure()` 将业务 `data` 声明为 `array|string|null`。其中 `null` 仅表示无业务数据。数组可以包含普通标量、二进制字符串和嵌套数组。调用方避免传入对象、资源或闭包，协议层不做递归转换。
 
-以 `package_eof` 为例，Bridge 保留原始字节 `"\xAA\x55"`，命令展示为 `0xAA55`。[Utility::generateEnv()](src/Internal/Command/Utility.php) 只在 `MAIN_SERVER.SETTING` 的副本中将直接配置的闭包（如 `dispatch_func`）描述为 `Closure`，原配置仍持有回调。
+`ServerCommand` 启动服务时和 `BaseService` 处理 `serverStatus` 时，各自调用 [Environment::snapshot()](src/Internal/Environment.php) 读取当前配置、运行模式、版本和目录。Core 和 Bridge 均无需加载命令展示类。
+
+以 `package_eof` 为例，Bridge 保留原始字节 `"\xAA\x55"`，命令展示为 `0xAA55`。快照只在 `MAIN_SERVER.SETTING` 的副本中将直接配置的闭包（如 `dispatch_func`）描述为 `Closure`，原配置仍持有回调。
 
 ### 超时与错误
 
@@ -612,9 +647,9 @@ php easyswoole.php http build-doc --output=public/api.html
 | Logger | DI 的 `LOGGER_HANDLER` → `LOG.handler` → [DefaultLogger](src/Utility/DefaultLogger.php) |
 | Trigger | DI 的 `TRIGGER_HANDLER` → [DefaultTrigger](src/Utility/DefaultTrigger.php) |
 | PHP 错误 | `ERROR_REPORT_LEVEL` 默认 `E_ALL`。未指定 `ERROR_HANDLER` 时，默认处理器仅将当前 `error_reporting()` 允许报告的错误及位置交给 Trigger |
-| PHP 退出 | 可用 `SHUTDOWN_FUNCTION` 覆盖。默认读取 `error_get_last()`，可能包含非致命错误 |
+| PHP 退出 | 可用 `SHUTDOWN_FUNCTION` 覆盖。默认仅记录 `error_get_last()` 返回的致命错误（`E_ERROR`、`E_PARSE`、`E_CORE_ERROR`、`E_COMPILE_ERROR`、`E_USER_ERROR`） |
 
-[Logger::log()](src/Logger.php) 先按级别与分类过滤，通过后依次调用 `onLog()` 监听器、控制台输出和日志实现。监听器接收消息、级别和分类。返回值不拦截写入，抛出的异常直接传播。单独调用 `console()` 不通知监听器。
+[Logger::log()](src/Logger.php) 在过滤前将未指定、`null` 或空字符串分类统一为 `debug`。日志级别和分类均严格匹配，`'0'` 是有效分类，`'01'` 和 `'1'` 是不同分类。过滤通过后依次调用 `onLog()` 监听器、控制台输出和日志实现，三者收到的分类一致。监听器返回值不拦截写入，抛出的异常直接传播。单独调用 `console()` 使用相同的默认分类，不通知监听器。
 
 - **异常摘要**沿 `getPrevious()` 从外层记录到根因，每层保留类型、消息、文件和行号。后续层标记 `Previous`，合并为一条 ERROR 日志。需要完整调用栈时可自定义 Trigger。
 - **控制台颜色**由 `Text::supportsColor(STDOUT)` 决定。重定向、设置 `NO_COLOR` 或 `TERM=dumb` 时输出纯文本。
@@ -652,8 +687,8 @@ php tests/Integration/run.php
 
 | 环境 | 已验证范围 | 结果 |
 | --- | --- | --- |
-| macOS，PHP 8.4.27、Swoole 6.2.4、HTTP 4.0.2 | 完整单元回归 | 409 个测试，2331 个断言通过 |
-| 同一本机环境 | 普通启动、守护模式、PROCESS 与 BASE 接管原始请求、只读项目五种真实进程场景 | 233 项检查通过 |
+| macOS，PHP 8.4.27、Swoole 6.2.4、HTTP 4.0.2 | 完整单元回归 | 446 个测试，2614 个断言通过 |
+| 同一本机环境 | 普通启动、守护模式、PROCESS 与 BASE 接管原始请求、只读项目五种真实进程场景 | 237 项检查通过 |
 | 同一本机环境，独立临时项目 | PROCESS 和 BASE 下保留强杀现场后直接启动，以及 `server restart --force` | 两种模式均更新 `runId`，7 个业务进程重新登记，HTTP 返回 200 |
 | Linux ARM64 Docker，PHP 8.4.29、Swoole 6.2.4 | 默认用户与 `user=www-data` 下强制停止、锁释放与再次启动，Bridge 同步阻塞 | 已验证快照目标退出，查询失败时未退回单杀 master |
 | macOS 与上述 Linux 环境 | 真实 TCP 服务使用二进制 `package_eof` 和闭包 `dispatch_func` | 收发正常，原始字节保留，CLI 显示 `0xAA55` 和 `Closure` |
