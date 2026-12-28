@@ -73,6 +73,7 @@ final class EasySwooleEvent implements Event
                 $config->getControllerDir() ?: EASYSWOOLE_ROOT . '/App/HttpController',
                 $config->getNamespacePrefix()
             );
+            $document->getConfig()->setProjectName('FixtureOfflineDocs');
             $document->getConfig()->setPathMap([Index::class => ['test' => '/hello/{who}']]);
             return $document;
         });

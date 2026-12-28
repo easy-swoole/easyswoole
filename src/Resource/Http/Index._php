@@ -5,6 +5,7 @@ namespace App\HttpController;
 use EasySwoole\EasySwoole\Core;
 use EasySwoole\HttpAnnotation\AnnotationController;
 use EasySwoole\HttpAnnotation\Attributes\{Api, ApiGroup, Param};
+use EasySwoole\HttpAnnotation\Document\Document;
 use EasySwoole\HttpAnnotation\Enum\ParamFrom;
 use EasySwoole\HttpAnnotation\Exception\ParamValidateFail;
 use EasySwoole\HttpAnnotation\Exception\RequestMethodNotAllow;
@@ -26,6 +27,16 @@ class Index extends AnnotationController
     public function test(#[Param(from: ParamFrom::ROUTE)] string $who): void
     {
         $this->writeJson(200, ['greeting' => '你好，' . $who]);
+    }
+
+    #[Api(description: '接口文档')]
+    public function doc(): void
+    {
+        $document = new Document(__DIR__);
+        // 自定义路由需要显式指定 Router 中的访问地址。
+        $document->getConfig()->setPathMap([self::class => ['test' => '/hello/{who}']]);
+        $this->response()->withHeader('Content-Type', 'text/html;charset=utf-8');
+        $this->response()->write($document->scan2Html());
     }
 
     // 示例控制器未找到 action 时展示框架自带的 404 页面。

@@ -142,8 +142,16 @@ final class RuntimeIntegration
                 }
                 $greeting = json_decode($this->http('/hello/world')[1], true, flags: JSON_THROW_ON_ERROR);
                 $this->check(($greeting['result']['greeting'] ?? null) === '你好，world', '安装示例路由接口');
+                [$status, $body, $headers] = $this->http('/doc');
+                $this->check($status === 200 && preg_match('/^Content-Type:\s*text\/html;\s*charset=utf-8$/mi', implode("\n", $headers)),
+                    '示例文档返回 HTML 页面');
+                $route = json_encode('/hello/{who}', JSON_THROW_ON_ERROR);
+                $this->check(str_contains($body, $route) && !str_contains($body, 'FixtureOfflineDocs'),
+                    '示例控制器直接生成文档，使用本地路由映射');
                 $this->check($this->command(['http', 'check'])['code'] === 0 && $this->command(['http', 'build-doc', '--output=' . $this->tempDir . '/http-document.html'])['code'] === 0, '安装示例声明与文档生成');
-                $this->check(str_contains(file_get_contents($this->tempDir . '/http-document.html'), json_encode('/hello/{who}', JSON_THROW_ON_ERROR)), '安装示例文档保留真实路由地址');
+                $html = file_get_contents($this->tempDir . '/http-document.html');
+                $this->check(str_contains($html, $route) && str_contains($html, 'FixtureOfflineDocs'),
+                    '离线文档使用项目工厂指定的名称和路由映射');
             } else {
                 $this->check(str_contains($this->http('/hello/world')[1], '"hello":"world"'), 'HTTP Annotation 路由参数');
                 $this->check(str_contains($this->http('/task')[1], '"value":"done"'), '真实 Task 同步投递');

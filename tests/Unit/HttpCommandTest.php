@@ -11,6 +11,7 @@ use EasySwoole\EasySwoole\Core;
 use EasySwoole\EasySwoole\Internal\Http\Dispatcher;
 use EasySwoole\EasySwoole\SysConst;
 use EasySwoole\EasySwoole\Test\Support\FilesystemTestCase;
+use EasySwoole\HttpAnnotation\Document\Document;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -187,7 +188,7 @@ final class HttpCommandTest extends FilesystemTestCase
         self::assertSame('/hello/{who}', $document['groups'][0]['apis'][0]['path']);
     }
 
-    public function testInstalledExampleDocumentFactoryPreservesExplicitRouterPath(): void
+    public function testInstalledExampleUsesDefaultScanWithoutRegisteringDocumentFactory(): void
     {
         mkdir(EASYSWOOLE_ROOT . '/App/HttpController', 0700, true);
         $root = dirname(__DIR__, 2);
@@ -196,9 +197,11 @@ final class HttpCommandTest extends FilesystemTestCase
         copy($root . '/src/Resource/EasySwooleEvent._php', RUNNING_ROOT . '/EasySwooleEvent.php');
         $result = $this->runner->dispatch(['http', 'build-doc']);
         self::assertSame(0, $result->exitCode, $result->message);
+        self::assertNull(Di::getInstance()->get(Document::class));
         $document = $this->documentData(RUNNING_ROOT . '/http-document.html');
         $apis = array_column($document['groups'][0]['apis'], null, 'action');
-        self::assertSame('/hello/{who}', $apis['test']['path']);
+        self::assertSame('/test', $apis['test']['path']);
+        self::assertSame('/doc', $apis['doc']['path']);
         self::assertDirectoryDoesNotExist(RUNNING_ROOT . '/Temp/.easyswoole');
     }
 

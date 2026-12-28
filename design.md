@@ -61,7 +61,7 @@ start()               命名进程 → 绑定最终事件 → 启动 Swoole
 | --- | --- |
 | `bootstrap.php` | 准备环境，注册 CLI 命令、Provider 或延迟工厂。此时尚未解析 `--mode` |
 | `dev.php` 等模式文件 | 提供目录、监听地址、主服务和 Task 参数的默认值 |
-| `EasySwooleEvent::initialize()` | 按模式调整目录和服务配置，注册业务依赖、Dispatcher 配置和文档工厂 |
+| `EasySwooleEvent::initialize()` | 按模式调整目录、服务和 Dispatcher 配置，注册业务依赖 |
 | `mainServerCreate(EventRegister $register)` | 配置 Task、注册 Crontab 任务和自定义进程，设置附属监听，追加或替换事件 |
 | `onWorkerStart` | 执行 Worker 内的初始化，按需预热 Dispatcher |
 
@@ -580,7 +580,8 @@ Dispatcher 将路由参数写入请求。注解组件处理 `#[OnRequest]`、`on
 | --- | --- |
 | [Router 模板](src/Resource/Http/Router._php) | 实现 `RouterInterface::initialize()`，将 `GET /hello/{who}` 映射到 `/index/test`，另提供闭包路由 |
 | [Index 模板](src/Resource/Http/Index._php) | 欢迎页和测试接口标记 `#[Api]`。`test()` 使用 `#[Param(from: ParamFrom::ROUTE)] string $who` 读取路由参数 |
-| [事件模板](src/Resource/EasySwooleEvent._php) | 登记延迟执行的 `Document::class` 工厂，把 `Index::test` 的文档地址设为 `/hello/{who}` |
+
+访问 `/doc` 时，`Index::doc()` 直接用 `new Document(__DIR__)` 扫描当前控制器目录，通过 `setPathMap()` 将 `test` 的文档地址设为 `/hello/{who}`，返回 HTML。这个映射只用于示例页面。默认安装的 `bootstrap.php` 和 `EasySwooleEvent.php` 都不注册文档工厂。
 
 示例控制器将参数校验错误和请求方法错误分别处理为 400、405，其余异常继续抛出。`actionNotFound()` 使用包内 [404 页面](src/Resource/Http/404.html)，设置 404 状态和 HTML 响应头。该行为只属于示例控制器。
 
@@ -598,7 +599,9 @@ php easyswoole.php http build-doc --output=public/api.html
 3. `build-doc` 从 DI 获取 `Document::class`，未注册时使用目录与命名空间构造 Document。先调用 `scan2Html()`，成功后才写文件。声明或 HTML 生成失败会保留旧产物。
 4. 默认写入 `RUNNING_ROOT/http-document.html`。`--output` 可用绝对路径或相对 `RUNNING_ROOT` 的路径，值不能为空。父目录由调用者准备，已有产物直接覆盖。
 
-项目可通过原生 Document 工厂指定名称、Host 和路径映射。自定义 URL 需要显式登记，命令不通过执行 Router 或反射路由内部数据来推断。安装不再生成 `http-document.php`，已有项目脚本仍由项目维护。
+`http build-doc` 不执行 `Index::doc()`。默认扫描按控制器和方法名生成地址，示例中 `Index::test` 对应 `/test`。若要在离线文档中展示 `/hello/{who}`，或指定项目名称、Host，可在 `bootstrap.php` 或 `EasySwooleEvent::initialize()` 中用 `Di::getInstance()->factory(Document::class, ...)` 注册工厂，在工厂内设置文档配置。
+
+安装不再生成 `http-document.php`，已有项目脚本仍由项目维护。
 
 ## 日志与错误处理
 
@@ -649,8 +652,8 @@ php tests/Integration/run.php
 
 | 环境 | 已验证范围 | 结果 |
 | --- | --- | --- |
-| macOS，PHP 8.4.27、Swoole 6.2.4、HTTP 4.0.2 | 完整单元回归 | 408 个测试，2322 个断言通过 |
-| 同一本机环境 | 普通启动、守护模式、PROCESS 与 BASE 接管原始请求、只读项目五种真实进程场景 | 231 项检查通过 |
+| macOS，PHP 8.4.27、Swoole 6.2.4、HTTP 4.0.2 | 完整单元回归 | 409 个测试，2331 个断言通过 |
+| 同一本机环境 | 普通启动、守护模式、PROCESS 与 BASE 接管原始请求、只读项目五种真实进程场景 | 233 项检查通过 |
 | 同一本机环境，独立临时项目 | PROCESS 和 BASE 下保留强杀现场后直接启动，以及 `server restart --force` | 两种模式均更新 `runId`，7 个业务进程重新登记，HTTP 返回 200 |
 | Linux ARM64 Docker，PHP 8.4.29、Swoole 6.2.4 | 默认用户与 `user=www-data` 下强制停止、锁释放与再次启动，Bridge 同步阻塞 | 已验证快照目标退出，查询失败时未退回单杀 master |
 | macOS 与上述 Linux 环境 | 真实 TCP 服务使用二进制 `package_eof` 和闭包 `dispatch_func` | 收发正常，原始字节保留，CLI 显示 `0xAA55` 和 `Closure` |

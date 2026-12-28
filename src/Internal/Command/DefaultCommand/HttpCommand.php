@@ -49,7 +49,7 @@ class HttpCommand implements CommandInterface
             return CommandResult::success('HTTP annotation check passed: ' . $directory, ['path' => $directory]);
         }
 
-        // 项目可在 initialize 中登记原生 Document 工厂，配置文档信息或自定义路由映射。
+        // 项目可在 bootstrap.php 或 initialize() 中注册 Document 工厂，自定义文档信息和路由映射。
         $document = Di::getInstance()->get(Document::class)
             ?? new Document($directory, $config->getNamespacePrefix());
         $html = $document->scan2Html();

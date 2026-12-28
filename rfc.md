@@ -96,7 +96,9 @@ Bridge、Task 和 Crontab 属于内部管理入口，服务启动和组件换代
 
 ### HTTP 请求和工具共用配置
 
-服务、`http check` 和 `http build-doc` 都使用应用初始化后 Dispatcher 的原生配置。默认按 `App\HttpController` 自动加载。实际分发时才初始化 Router，工具命令直接扫描源码。自定义文档路由通过原生 Document 工厂声明，详见[HTTP 示例与工具命令](design.md#http-示例与工具命令)。
+服务、`http check` 和 `http build-doc` 都使用应用初始化后 Dispatcher 的原生配置。默认按 `App\HttpController` 自动加载。实际分发时才初始化 Router，工具命令直接扫描源码。
+
+安装模板不注册文档工厂。示例控制器在访问 `/doc` 时直接创建 `Document`。项目需要自定义离线文档时，可在 `bootstrap.php` 或 `EasySwooleEvent::initialize()` 中注册 `Document` 工厂供 `http build-doc` 使用。详见[HTTP 示例与工具命令](design.md#http-示例与工具命令)。
 
 默认请求入口按顺序执行请求钩子、分发、结束钩子和提交。每个 Worker 缓存三个全局钩子，每次请求独立保存响应与异常处理状态。默认 500 使用通用正文。日志保留 previous 异常链的关键字段，详细堆栈交给应用自定义 Trigger。详见[异常与提交](design.md#异常与提交)和[日志与错误处理](design.md#日志与错误处理)。
 
