@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace EasySwoole\EasySwoole\Internal\Command\DefaultCommand;
 
 use EasySwoole\Command\Console\Console;
+use EasySwoole\Command\Console\View\TableView;
 use EasySwoole\Command\Contracts\CommandInterface;
 use EasySwoole\Command\Definition\ActionDefinition;
 use EasySwoole\Command\Definition\CommandDefinition;
@@ -43,7 +44,7 @@ class ServerCommand implements CommandInterface
             ActionDefinition::create('stop')
                 ->description('stop EasySwoole server')
                 ->option(Option::string('mode', 'run mode, such as --mode=dev'))
-                ->option(Option::flag('force', 'fetch a Bridge process snapshot and send SIGKILL from CLI; exit is not guaranteed'))
+                ->option(Option::flag('force', 'fetch a PID snapshot from Bridge and send SIGKILL from the CLI; exit is not guaranteed'))
                 ->option(Option::number('timeout', 'stop timeout in seconds; with --force, limits the Bridge snapshot request', default: 15)
                     ->validate(static fn ($value) => $value > 0 ? true : 'timeout must be positive'))
         );
@@ -52,7 +53,7 @@ class ServerCommand implements CommandInterface
                 ->description('stop EasySwoole server and start again; daemonize by default')
                 ->option(Option::string('mode', 'run mode, such as --mode=produce', default: 'dev'))
                 ->option(Option::flag('d', 'start with daemonize mode; use --d=false for foreground', default: true))
-                ->option(Option::flag('force', 'send SIGKILL to a Bridge process snapshot before waiting for the old instance'))
+                ->option(Option::flag('force', 'fetch PIDs from Bridge and send SIGKILL before waiting for the old instance to exit'))
                 ->option(Option::number('timeout', 'maximum wait for old server exit in seconds', default: 15)
                     ->validate(static fn ($value) => $value > 0 ? true : 'timeout must be positive'))
         );
@@ -66,7 +67,7 @@ class ServerCommand implements CommandInterface
                 ->description('get EasySwoole server status')
                 ->option(Option::string('mode', 'run mode, such as --mode=dev'))
                 ->option(Option::number('watch', 'refresh interval in seconds', implicit: 2)->validate(static fn($v) => $v === null || $v > 0 ? true : 'watch must be positive'))
-                ->metadata('watch', true)
+                ->metadata('watch', self::watchTable(...))
         );
         return $definition;
     }
@@ -76,7 +77,7 @@ class ServerCommand implements CommandInterface
         return match ($input->action()) {
             'start' => $this->start($input, $console),
             'stop', 'restart', 'reload' => $this->control($input, $console),
-            'status' => $this->status(),
+            'status' => $this->status($input->provided('watch')),
         };
     }
 
@@ -144,7 +145,11 @@ class ServerCommand implements CommandInterface
                     $modeArg = preg_match('/\A[a-zA-Z0-9_.-]+\z/', $mode) ? $mode : escapeshellarg($mode);
                     $command .= ' --mode=' . $modeArg;
                 }
-                return CommandResult::failure("stop server fail for pid:{$pid}, try [{$command}] again");
+                return CommandResult::failure(
+                    "Timed out waiting for PID {$pid} to exit.\n"
+                    . "The server may still be shutting down.\n"
+                    . "To force stop via Bridge, run:\n{$command}"
+                );
             }
             if (!$restart) {
                 return CommandResult::success("server stop for pid {$pid} at " . date('Y-m-d H:i:s'));
@@ -162,7 +167,7 @@ class ServerCommand implements CommandInterface
     private function forceStop(array $description, Deadline $deadline): CommandResult
     {
         $runtime = $this->runtime ?? Bridge::getInstance()->client();
-        $reply = $runtime->call('serverProcessInfo', timeout: $deadline->remaining(), expectedRunId: $description['runId']);
+        $reply = $runtime->call('serverProcessPids', timeout: $deadline->remaining(), expectedRunId: $description['runId']);
         if (!$reply->isSuccess()) {
             return CommandResult::failure($reply->message ?? 'cannot query server process snapshot');
         }
@@ -176,7 +181,7 @@ class ServerCommand implements CommandInterface
         return new CommandResult($failed ? 1 : 0, implode(PHP_EOL, $lines), $results);
     }
 
-    private function status(): CommandResult
+    private function status(bool $watch): CommandResult
     {
         $runtime = $this->runtime ?? Bridge::getInstance()->client();
         $reply = $runtime->call('serverStatus');
@@ -187,6 +192,9 @@ class ServerCommand implements CommandInterface
         if (!is_array($data) || !isset($data['env'], $data['runtime']) || !is_array($data['env']) || !is_array($data['runtime'])) {
             throw new UnexpectedValueException('invalid server status returned by Bridge');
         }
+        if ($watch && ($data['runtime'] || $data['env'])) {
+            return CommandResult::success(data: $data);
+        }
         $lines = ['Server status'];
         foreach (['Environment' => 'env', 'Runtime' => 'runtime'] as $title => $section) {
             $lines[] = '';
@@ -194,5 +202,16 @@ class ServerCommand implements CommandInterface
             $lines[] = Utility::formatStatusSection($data[$section], $section === 'env');
         }
         return CommandResult::success(implode(PHP_EOL, $lines), $data);
+    }
+
+    private static function watchTable(array $data): TableView
+    {
+        $rows = [];
+        foreach (['Runtime' => 'runtime', 'Environment' => 'env'] as $title => $section) {
+            foreach (Utility::statusRows($data[$section], $section === 'env') as [$key, $value]) {
+                $rows[] = [$title, $key, $value];
+            }
+        }
+        return new TableView(['Section', 'Key', 'Value'], $rows);
     }
 }

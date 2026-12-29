@@ -51,22 +51,13 @@ LOGO;
         return is_int($timestamp) && $timestamp > 0 ? date('Y-m-d H:i:s', $timestamp) : '-';
     }
 
-    /** 服务启动和状态查询共用的两列输出。 */
-    public static function formatStatusSection(array $values, bool $environment): string
+    /** 启动、状态详情和实时表格共用同一套展示值，保留原始快照。 */
+    public static function statusRows(array $values, bool $environment): array
     {
-        $lines = [];
-        if (!$values) {
-            $lines[] = '  No data available.';
-        }
-        $items = [];
-        $paths = [];
-        $keyWidth = $values ? max(array_map(
-            static fn ($key) => Text::width(preg_replace('/[\x00-\x1f\x7f]/', '?', (string) $key)),
-            array_keys($values)
-        )) : 28;
+        $rows = [];
         foreach ($values as $key => $value) {
             if (!$environment && $key === 'start_time') {
-                $value = is_int($value) && $value > 0 ? date('Y-m-d H:i:s', $value) : '-';
+                $value = self::formatTime($value);
             }
             // 二进制仅在 Command 展示时转十六进制，Bridge 和结果数据保留原始字节。
             if (is_string($value) && (($environment && $key === 'package_eof')
@@ -80,8 +71,25 @@ LOGO;
             } elseif (is_array($value) || is_object($value)) {
                 $value = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
             }
-            $key = preg_replace('/[\x00-\x1f\x7f]/', '?', (string) $key);
-            $value = preg_replace('/[\x00-\x1f\x7f]/', '?', (string) $value);
+            $key = Text::clean((string) $key, colors: false);
+            $value = Text::clean((string) $value, colors: false);
+            $rows[] = [$key, $value];
+        }
+        return $rows;
+    }
+
+    /** 服务启动和普通状态查询共用的两列输出。 */
+    public static function formatStatusSection(array $values, bool $environment): string
+    {
+        if (!$values) {
+            return '  No data available.';
+        }
+        $lines = [];
+        $items = [];
+        $paths = [];
+        $fields = self::statusRows($values, $environment);
+        $keyWidth = max(array_map(Text::width(...), array_column($fields, 0)));
+        foreach ($fields as [$key, $value]) {
             $item = $key . str_repeat(' ', $keyWidth - Text::width($key)) . ' : ' . $value;
             if ($environment && in_array($key, ['pid_file', 'log_file', 'temp dir', 'log dir'], true)) {
                 $paths[] = $item;
@@ -106,12 +114,12 @@ LOGO;
 
     public static function formatCrontabLabel(array $task): string
     {
-        return preg_replace('/[\x00-\x1f\x7f]/', '?', $task['taskName']);
+        return Text::clean($task['taskName'], colors: false);
     }
 
     public static function formatCrontabDetails(array $task): string
     {
-        $rule = preg_replace('/[\x00-\x1f\x7f]/', '?', $task['taskRule'] ?? '-');
+        $rule = Text::clean($task['taskRule'] ?? '-', colors: false);
         $state = empty($task['isStop']) ? 'running' : 'stopped';
         return "Rule {$rule}   State {$state}   Next " . self::formatTime($task['taskNextRunTime'] ?? null);
     }

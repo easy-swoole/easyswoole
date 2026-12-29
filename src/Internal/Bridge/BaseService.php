@@ -35,11 +35,11 @@ class BaseService
                 'env' => Environment::snapshot(Config::getInstance(), Core::getInstance()->runMode()),
                 'runtime' => $this->server->stats(),
             ]),
-            // 仅返回本次强杀快照，master/manager 不加入日常登记或心跳监管。
-            'serverProcessInfo' => fn (array $arguments): BridgeReply => BridgeReply::success([
+            // 强杀只传 PID，master 和 manager 不加入日常登记或心跳监管。
+            'serverProcessPids' => fn (array $arguments): BridgeReply => BridgeReply::success([
                 'masterPid' => $this->server->getMasterPid(),
                 'managerPid' => $this->server->getManagerPid(),
-                'processes' => $this->registry->getProcessInfoList(),
+                'pids' => array_column($this->registry->getProcessInfoList(), 'pid'),
             ]),
             'processInfo' => fn (array $arguments): BridgeReply => BridgeReply::success($this->registry->getProcessInfoList()),
             'processTerminate' => fn (array $arguments): BridgeReply => $this->terminate($arguments['targets'] ?? [], $arguments['signal'] ?? SIGTERM),

@@ -129,22 +129,34 @@ final class HttpCommandTest extends FilesystemTestCase
         self::assertDirectoryDoesNotExist(RUNNING_ROOT . '/Temp/.easyswoole');
     }
 
-    public function testBuildResolvesRelativeOutputAgainstRuntimeRootRegardlessOfWorkingDirectory(): void
+    public function testBuildCreatesNestedRelativeOutputDirectoryUnderRuntimeRoot(): void
     {
         $this->controller();
-        mkdir(RUNNING_ROOT . '/docs', 0700);
         $cwd = getcwd();
         chdir(EASYSWOOLE_ROOT);
         try {
-            $result = $this->runner->dispatch(['http', 'build-doc', '--output=docs/api.html']);
+            $result = $this->runner->dispatch(['http', 'build-doc', '--output=docs/v1/api.html']);
         } finally {
             chdir($cwd);
         }
+        $target = RUNNING_ROOT . '/docs/v1/api.html';
         self::assertSame(0, $result->exitCode, $result->message);
-        self::assertSame('HTTP documentation generated: ' . RUNNING_ROOT . '/docs/api.html', $result->message);
-        self::assertSame(['path' => EASYSWOOLE_ROOT . '/App/HttpController', 'output' => RUNNING_ROOT . '/docs/api.html'], $result->data);
-        self::assertNotEmpty($this->documentData($result->data['output'])['groups']);
-        self::assertFileDoesNotExist(EASYSWOOLE_ROOT . '/docs/api.html');
+        self::assertSame('HTTP documentation generated: ' . $target, $result->message);
+        self::assertSame(['path' => EASYSWOOLE_ROOT . '/App/HttpController', 'output' => $target], $result->data);
+        self::assertNotEmpty($this->documentData($target)['groups']);
+        self::assertDirectoryDoesNotExist(EASYSWOOLE_ROOT . '/docs');
+    }
+
+    public function testBuildFailsWhenAFileOccupiesTheOutputDirectory(): void
+    {
+        $this->controller();
+        $parent = $this->fixture('runtime/docs', 'existing file');
+        $result = $this->runner->dispatch(['http', 'build-doc', '--output=docs/api.html']);
+        self::assertSame(1, $result->exitCode);
+        self::assertSame('cannot create documentation directory: ' . $parent, $result->message);
+        self::assertNull($result->data);
+        self::assertSame('existing file', file_get_contents($parent));
+        self::assertFileDoesNotExist(RUNNING_ROOT . '/http-document.html');
     }
 
     public function testBuildWriteFailureReportsEnglishMessageWithoutSuccessData(): void
@@ -178,7 +190,7 @@ final class HttpCommandTest extends FilesystemTestCase
                 return $document;
             });
             PHP);
-        $target = $this->directory . '/custom.html';
+        $target = $this->directory . '/dist/custom.html';
         $result = $this->runner->dispatch(['http', 'build-doc', '--output=' . $target]);
         self::assertSame(0, $result->exitCode, $result->message);
         self::assertFileExists(RUNNING_ROOT . '/document-factory');
@@ -228,6 +240,15 @@ final class HttpCommandTest extends FilesystemTestCase
         self::assertSame(1, $result->exitCode);
         self::assertStringContainsString('Missing scan path', $result->message);
         self::assertFileDoesNotExist(RUNNING_ROOT . '/http-document.html');
+    }
+
+    public function testBuildDoesNotCreateOutputDirectoryWhenDeclarationsFail(): void
+    {
+        $this->controller(invalid: true);
+        $result = $this->runner->dispatch(['http', 'build-doc', '--output=docs/api.html']);
+        self::assertSame(1, $result->exitCode);
+        self::assertStringContainsString('Invalid Api method', $result->message);
+        self::assertDirectoryDoesNotExist(RUNNING_ROOT . '/docs');
     }
 
     public function testHelpAndInvalidOutputDoNotInitializeApplication(): void

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace EasySwoole\EasySwoole\Runtime;
 
 use EasySwoole\EasySwoole\Internal\Deadline;
+use EasySwoole\EasySwoole\Internal\Environment;
 use InvalidArgumentException;
 use LogicException;
 use RuntimeException;
@@ -21,7 +22,7 @@ final class RuntimeInstance
 
     public function __construct(public readonly string $tempDir, public readonly string $mode)
     {
-        if ($mode === '' || basename($mode) !== $mode || str_contains($mode, "\0")) {
+        if (!Environment::isValidMode($mode)) {
             throw new InvalidArgumentException('invalid run mode');
         }
         $this->runId = bin2hex(random_bytes(16));

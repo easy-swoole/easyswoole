@@ -278,7 +278,11 @@ final class ServerRestartTest extends FilesystemTestCase
         try {
             $result = $runner->dispatch(['server', $action, ...$options]);
             self::assertSame(1, $result->exitCode);
-            self::assertSame("stop server fail for pid:123, try [php easyswoole.php server stop --force{$suffix}] again", $result->message);
+            self::assertSame(
+                "Timed out waiting for PID 123 to exit.\nThe server may still be shutting down.\n"
+                . "To force stop via Bridge, run:\nphp easyswoole.php server stop --force{$suffix}",
+                $result->message
+            );
             self::assertFalse($exceptionSeen);
             self::assertContains(SIGTERM, $server->signals);
             self::assertNotContains(SIGKILL, $server->signals);

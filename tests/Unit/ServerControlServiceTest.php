@@ -141,9 +141,7 @@ final class ServerControlServiceTest extends TestCase
             }
             protected function signalError(): int { return $this->error; }
         };
-        $results = $service->forceStop(['masterPid' => 10, 'managerPid' => 20, 'processes' => [
-            ['pid' => 30], ['pid' => 40], ['pid' => 20],
-        ]]);
+        $results = $service->forceStop(['masterPid' => 10, 'managerPid' => 20, 'pids' => [30, 40, 20]]);
         self::assertSame([[20, SIGKILL], [30, SIGKILL], [40, SIGKILL], [10, SIGKILL]], $service->signals);
         self::assertSame([
             ['pid' => 20, 'signal' => SIGKILL, 'code' => 'ok', 'message' => 'SIGKILL sent'],
@@ -159,9 +157,7 @@ final class ServerControlServiceTest extends TestCase
             public array $signals = [];
             protected function signal(int $pid, int $signal): bool { $this->signals[] = [$pid, $signal]; return true; }
         };
-        $result = $service->forceStop(['masterPid' => 10, 'managerPid' => 0, 'processes' => [
-            ['pid' => 0], ['pid' => -1], ['pid' => 10],
-        ]]);
+        $result = $service->forceStop(['masterPid' => 10, 'managerPid' => 0, 'pids' => [0, -1, 10]]);
         self::assertSame([[10, SIGKILL]], $service->signals);
         self::assertCount(1, $result);
     }

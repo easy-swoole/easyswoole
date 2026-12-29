@@ -12,6 +12,7 @@ namespace EasySwoole\EasySwoole;
 use EasySwoole\Component\Singleton;
 use EasySwoole\Config\AbstractConfig;
 use EasySwoole\Config\SplArrayConfig;
+use EasySwoole\EasySwoole\Internal\Environment;
 use FilesystemIterator;
 use InvalidArgumentException;
 use RuntimeException;
@@ -144,7 +145,7 @@ class Config
     /** 只读取模式配置；不加载事件、不准备目录，也不改变 Core 的运行模式。 */
     public function loadMode(string $mode): bool
     {
-        if ($mode === '' || basename($mode) !== $mode || str_contains($mode, "\0")) {
+        if (!Environment::isValidMode($mode)) {
             throw new InvalidArgumentException('invalid run mode');
         }
         $file = RUNNING_ROOT . "/{$mode}.php";

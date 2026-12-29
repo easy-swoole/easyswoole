@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace EasySwoole\EasySwoole\Internal\Command\DefaultCommand;
 
 use EasySwoole\Command\Console\Console;
+use EasySwoole\Command\Console\View\TableView;
 use EasySwoole\Command\Contracts\CommandInterface;
 use EasySwoole\Command\Definition\ActionDefinition;
 use EasySwoole\Command\Definition\CommandDefinition;
@@ -36,7 +37,7 @@ class TaskCommand implements CommandInterface
                 ->description('show custom Task worker status')
                 ->option(Option::string('mode', 'run mode, such as --mode=dev'))
                 ->option(Option::number('watch', 'refresh interval in seconds', implicit: 2)->validate(static fn($v) => $v === null || $v > 0 ? true : 'watch must be positive'))
-                ->metadata('watch', true)
+                ->metadata('watch', self::watchTable(...))
         );
         $definition->action(
             ActionDefinition::create('reload')->description('reload EasySwoole custom Task workers')
@@ -55,12 +56,12 @@ class TaskCommand implements CommandInterface
     {
         $runtime = $this->runtime ?? Bridge::getInstance()->client();
         return match ($input->action()) {
-            'show' => $this->show($runtime),
+            'show' => $this->show($runtime, $input->provided('watch')),
             'reload' => $this->reload($input, $console, $runtime),
         };
     }
 
-    private function show(BridgeClient $runtime): CommandResult
+    private function show(BridgeClient $runtime, bool $watch): CommandResult
     {
         $reply = $runtime->call('taskStatus');
         if (!$reply->isSuccess()) {
@@ -69,6 +70,9 @@ class TaskCommand implements CommandInterface
         $rows = $reply->data;
         if (!is_array($rows)) {
             throw new UnexpectedValueException('invalid Task status');
+        }
+        if ($watch && $rows) {
+            return CommandResult::success(data: $rows);
         }
         $lines = ['Task workers (total: ' . count($rows) . ')'];
         if (!$rows) {
@@ -82,6 +86,18 @@ class TaskCommand implements CommandInterface
             $lines[] = '    processUpTime ' . Utility::formatTime($row['startUpTime'] ?? null);
         }
         return CommandResult::success(implode(PHP_EOL, $lines), $rows);
+    }
+
+    private static function watchTable(array $workers): TableView
+    {
+        $rows = [];
+        foreach ($workers as $index => $worker) {
+            $rows[] = [
+                $worker['pid'], $index, empty($worker['accepting']) ? 'draining' : 'accepting',
+                $worker['running'], $worker['success'], $worker['fail'], Utility::formatTime($worker['startUpTime'] ?? null),
+            ];
+        }
+        return new TableView(['PID', 'Worker', 'State', 'Running', 'Success', 'Fail', 'Started'], $rows);
     }
 
     private function reload(Input $input, Console $console, BridgeClient $runtime): CommandResult

@@ -97,13 +97,13 @@ final class ProcessShowTest extends TestCase
     public function testProcessNamesAndGroupsCannotInjectTerminalControls(): void
     {
         $rows = [['processId' => 'worker', 'pid' => 123, 'generation' => 2,
-            'processName' => "bad\e[31m\nname", 'processGroup' => "group\tname"]];
+            'processName' => "bad\e[31m\nname", 'processGroup' => "\e[2Kgroup\tname"]];
         $app = new Application();
         $app->addCommand(new ProcessCommand(new RuntimeStub([BridgeReply::success($rows)])));
         $result = $app->dispatch(['process', 'show']);
         self::assertStringNotContainsString("\e", $result->message);
-        self::assertStringContainsString('bad?[31m?name  PID 123  Generation 2', $result->message);
-        self::assertStringContainsString('group?name', $result->message);
+        self::assertStringContainsString('bad?name  PID 123  Generation 2', $result->message);
+        self::assertStringContainsString("\ngroup?name (1)", $result->message);
         self::assertSame($rows, $result->data);
     }
 

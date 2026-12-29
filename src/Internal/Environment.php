@@ -10,6 +10,12 @@ use EasySwoole\EasySwoole\SysConst;
 
 final class Environment
 {
+    /** 模式名同时用于配置文件和运行文件，校验时保留原始名称。 */
+    public static function isValidMode(string $mode): bool
+    {
+        return trim($mode) !== '' && basename($mode) === $mode && !str_contains($mode, "\0");
+    }
+
     /** CLI 入口和直接启动 Core 共用，同一次启动只清理一次。 */
     public static function clearCache(): void
     {

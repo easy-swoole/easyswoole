@@ -18,6 +18,7 @@ use EasySwoole\EasySwoole\Test\Support\RuntimeStub;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\Attributes\TestWith;
 use RuntimeException;
 
 #[RunTestsInSeparateProcesses]
@@ -48,9 +49,7 @@ final class ServerForceStopTest extends FilesystemTestCase
         $this->instance = new RuntimeInstance(RUNNING_ROOT . '/Temp', 'dev');
         $this->instance->acquire();
         $this->instance->publish(['masterPid' => getmypid(), 'pidFile' => $this->pidFile, 'socketPath' => '/tmp/unused.sock']);
-        $this->snapshot = ['masterPid' => getmypid(), 'managerPid' => 34567, 'processes' => [
-            'worker' => ['pid' => 34568], 'bridge' => ['pid' => 34569],
-        ]];
+        $this->snapshot = ['masterPid' => getmypid(), 'managerPid' => 34567, 'pids' => [34568, 34569]];
     }
 
     protected function tearDown(): void
@@ -88,7 +87,7 @@ final class ServerForceStopTest extends FilesystemTestCase
             self::assertStringContainsString("PID {$row['pid']}: SIGKILL sent", $result->message);
         }
         self::assertCount(1, $runtime->calls);
-        self::assertSame('serverProcessInfo', $runtime->calls[0][0]);
+        self::assertSame('serverProcessPids', $runtime->calls[0][0]);
         self::assertSame([], $runtime->calls[0][1]);
         self::assertGreaterThan(0, $runtime->calls[0][2]);
         self::assertLessThanOrEqual(.5, $runtime->calls[0][2]);
@@ -98,21 +97,38 @@ final class ServerForceStopTest extends FilesystemTestCase
         self::assertFalse(defined('EASYSWOOLE_RUNNING'));
     }
 
-    public static function snapshotFailures(): iterable
-    {
-        yield '运行侧拒绝' => [false];
-        yield 'Bridge 连接失败' => [true];
+    #[TestWith(['stop', ['managerPid' => '34567']])]
+    #[TestWith(['stop', ['pids' => [34568, '34568']]])]
+    #[TestWith(['restart', ['pids' => [34568, null]]])]
+    #[TestWith(['restart', ['masterPid' => 123.0]])]
+    #[TestWith(['stop', ['pids' => null], 'invalid PID list in server process snapshot'])]
+    public function testInvalidPidRejectsWholeSnapshotBeforeAnySignal(
+        string $action, array $invalid, string $message = 'invalid PID in server process snapshot'
+    ): void {
+        $server = new class extends ServerControlService {
+            public array $signals = [];
+            protected function signal(int $pid, int $signal): bool { $this->signals[] = $pid; return true; }
+        };
+        $runtime = new RuntimeStub([BridgeReply::success($invalid + $this->snapshot)]);
+        $result = $this->runner($runtime, $server)->dispatch(['server', $action, '--force', '--timeout=1']);
+        self::assertSame([], $server->signals);
+        self::assertSame(1, $result->exitCode);
+        self::assertSame($message, $result->message);
+        self::assertFalse(defined('EASYSWOOLE_RUNNING'));
     }
 
-    #[DataProvider('snapshotFailures')]
-    public function testSnapshotFailureDoesNotFallBackToKillingMaster(bool $connectionFailure): void
+    #[TestWith(['stop', false])]
+    #[TestWith(['stop', true])]
+    #[TestWith(['restart', false])]
+    #[TestWith(['restart', true])]
+    public function testSnapshotFailureDoesNotFallBackToKillingMaster(string $action, bool $connectionFailure): void
     {
         $server = new class extends ServerControlService {
             public array $signals = [];
             protected function signal(int $pid, int $signal): bool { $this->signals[] = [$pid, $signal]; return true; }
         };
         $reply = $connectionFailure ? new RuntimeException('cannot connect to Bridge') : BridgeReply::failure('snapshot unavailable');
-        $result = $this->runner(new RuntimeStub([$reply]), $server)->dispatch(['server', 'stop', '--force']);
+        $result = $this->runner(new RuntimeStub([$reply]), $server)->dispatch(['server', $action, '--force']);
         self::assertSame(1, $result->exitCode);
         self::assertSame($reply instanceof RuntimeException ? $reply->getMessage() : $reply->message, $result->message);
         self::assertSame([], $server->signals);

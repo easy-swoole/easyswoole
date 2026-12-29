@@ -52,6 +52,10 @@ class HttpCommand implements CommandInterface
         if (!str_starts_with($target, '/')) {
             $target = RUNNING_ROOT . '/' . $target;
         }
+        $outputDirectory = dirname($target);
+        if (!is_dir($outputDirectory) && !@mkdir($outputDirectory, 0777, true)) {
+            throw new RuntimeException('cannot create documentation directory: ' . $outputDirectory);
+        }
         if (file_put_contents($target, $html) === false) {
             throw new RuntimeException('cannot write HTTP documentation: ' . $target);
         }

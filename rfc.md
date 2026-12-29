@@ -53,6 +53,8 @@ CommandRunner 直接注册六个轻量的内置命令实例。第三方命令可
 
 输入校验通过后，需要运行环境的命令先按模式调用一次 `Core::initialize()`，再执行命令。使用延迟工厂时，工厂在初始化完成后才创建命令实例。`--watch` 只重复查询。帮助、安装、无效输入和显式声明 `runtime=false` 的命令跳过应用初始化。
 
+普通查询输出详细信息。`server status`、`process show`、`task show`、`crontab show` 加上 `--watch` 后，每个指标、进程或任务占一行。主框架提供完整表格，Command 负责分屏、按键和终端恢复。翻屏与调整窗口大小只重绘当前快照，不请求 Bridge。详见[选择、确认与刷新](design.md#选择确认与刷新)。
+
 `dev.php` 等模式文件提供默认值。用户 `initialize()` 返回后，Core 才创建运行目录、定义 `EASYSWOOLE_TEMP_DIR` 和 `EASYSWOOLE_LOG_DIR`，再补齐默认 PID 和日志文件路径。初始化期间通过 `Config` 读取和修改目录。动态路径须在同一模式的各次调用中保持一致。
 
 任一阶段抛出异常即中止本次操作。`server restart` 先初始化应用，成功后才停止旧实例，等实例锁释放再使用同一份配置创建新服务。初始化失败时旧服务继续运行。
@@ -94,7 +96,9 @@ Crontab 的 `stop`、`resume` 和 `runJobNow` 保留命令行参数 `--taskName`
 
 普通停止、重载和重启的停止阶段无需 Bridge。CLI 先检查实例占用，再读取 PID 文件。锁已释放或检查失败时拒绝发信号，避免使用残留 PID。占用检查本身无法证明 PID 身份。
 
-强制停止依赖一次只读快照。Bridge 临时读取 master、manager PID 和当前登记记录，CLI 按 manager、业务进程、master 的顺序发信号。快照失败时终止操作。未登记、旧代次或并发创建的进程可能残留，需人工确认。详见[快照强杀](design.md#快照强杀)及[完整重启](design.md#完整重启)。
+强制停止通过 Bridge 的 `serverProcessPids` 获取一次只读快照。快照只包含 master、manager 和 Registry 已登记进程的 PID。进程详情仍由 `processInfo` 提供。master 和 manager 不参与日常登记与心跳监管。
+
+CLI 先检查全部 PID 的类型，再按 manager、业务进程、master 的顺序发送信号。Bridge 不可用、查询失败或 PID 类型错误时，CLI 不发送任何信号。未登记、旧代次或并发创建的进程可能残留，需人工确认。详见[快照强杀](design.md#快照强杀)及[完整重启](design.md#完整重启)。
 
 ### Bridge 保留原始数据
 
@@ -121,7 +125,7 @@ Crontab 的 `stop`、`resume` 和 `runJobNow` 保留命令行参数 `--taskName`
 | 运行环境 | PHP `^8.2`、`ext-swoole` `>=6.2.0`、`ext-json`、`ext-posix` |
 | HTTP | `easyswoole/http` `^4.0`、`easyswoole/http-annotation` `^5.0` |
 | 进程 | `easyswoole/process` `^1.0.3`、`easyswoole/task` `^3.0.2`、`easyswoole/crontab` `^2.0.2` |
-| 命令 | `easyswoole/command` `^3.0` |
+| 命令 | `easyswoole/command` `^3.1` |
 | 基础组件 | `easyswoole/component` `^3.0`、`easyswoole/config` `^1.1`、`easyswoole/spl` `^2.2.1` |
 
 Task 3.0.2 和 Crontab 2.0.2 已提供 `attachRegistry()`。Component 3.x 提供容器、事件和单例。Bridge 随主框架发布。DOM、libxml、SimpleXML、mbstring 和 tokenizer 等扩展由相关组件的清单约束。PHPUnit 由 Composer 按 PHP 版本在 `^11.5 || ^12.5 || ^13.4` 中选择。

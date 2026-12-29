@@ -54,6 +54,16 @@ final class ServerStatusTest extends TestCase
         self::assertStringNotContainsString("\033", $result->message);
     }
 
+    public function testStatusCleansOnlyDisplayedKeysAndValues(): void
+    {
+        $data = ['env' => ["\e[32m服务名\e[0m" => "\e[2K订单\n服务"], 'runtime' => []];
+        $result = $this->execute($data);
+
+        self::assertSame(0, $result->exitCode);
+        self::assertStringContainsString("\n  服务名 : 订单?服务\n", $result->message);
+        self::assertSame($data, $result->data);
+    }
+
     public static function binaryStatusValues(): iterable
     {
         yield '二进制 EOF' => ['package_eof', "\xAA\x55", '0xAA55', true];

@@ -311,8 +311,21 @@ Reporter 和定时器 ID 是回调共享的局部变量，每个 Worker 独立�
 
 - `process kill` 对 PID、组名和名称精确匹配，多个条件取并集。未提供筛选条件时，命令提供多选和确认。Crontab 的 `stop`、`resume`、`runJobNow` 在省略任务名时采用同样的交互。
 - 显式指定目标时直接执行。交互确认默认否，非法输入重新询问，取消或 EOF 不提交。多选提交真实目标，批量操作保留逐项结果，部分失败不回滚。
-- `--watch` 不带值时每 2 秒查询一次，显式间隔须大于零。`Console::live()` 只刷新查询结果，回调返回文本或视图。查询失败结束刷新，退出恢复终端。Ctrl+C 沿用 Command 中断处理。
-- 启动和状态输出用 `Text::width()` 对齐中英文。`Utility::formatStatusSection()` 将 `package_eof` 字符串、含 NUL 或非 UTF-8 的字符串显示为 `0x` 加大写十六进制。其他控制字符在输出时清洗，`CommandResult` 保留原始数据。
+
+`--watch` 不带值时每 2 秒查询一次，显式间隔须大于零。普通查询保留详情，实时视图用 `TableView` 展示完整快照，每条记录占一行。
+
+| 命令 | 实时视图 |
+| --- | --- |
+| `server status` | 先展示 Runtime 指标，再展示 Environment 配置 |
+| `process show` | PID、进程名、上报状态、内存、心跳距今时间、最近和最大延迟。名称省略当前服务的 `{SERVER_NAME}.{mode}.` 前缀，时间单位为毫秒 |
+| `task show` | PID、Worker 下标、接单状态、运行数、成功数、失败数和启动时间 |
+| `crontab show` | 任务名、运行状态、次数、上次和下次执行时间 |
+
+超出一屏时，Command 固定表头并提示当前范围。↑ / ↓ 逐行滚动，PgUp / PgDn 翻屏，Home / End 跳到首尾。翻屏和缩放只重绘快照。定时刷新保留浏览位置，记录减少时自动调整。按 q、Esc 或 Ctrl+C 退出并恢复终端。
+
+第三方命令可继续用 `metadata('watch', true)` 展示文本，也可传入闭包。查询成功时，`CommandRunner` 优先显示 `message`，例如空列表提示。`message` 为 `null` 时，闭包接收 `data` 并返回文本或视图。查询失败时结束刷新，退出终端会话后输出错误。成功退出时保留最后一次查询的原始数据。
+
+启动、普通状态和实时表格共用 `Utility::statusRows()`。它将 `package_eof` 字符串、含 NUL 或非 UTF-8 的字符串显示为 `0x` 加大写十六进制。其他控制字符在输出时清洗，普通状态用 `Text::width()` 对齐中英文。
 
 ### 启动参数与用户身份
 
@@ -339,16 +352,28 @@ Reporter 和定时器 ID 是回调共享的局部变量，每个 Worker 独立�
 - `server stop` 发送 `SIGTERM` 并等待目标进程退出。进程已不存在时返回错误，CLI 保留 PID 文件。
 - `server reload` 发送 `SIGUSR1`，只重载原生 Worker。Task、Crontab 各自有重载命令，父进程配置变更需要完整重启。
 
+普通 `stop` 或 `restart` 等待 PID 退出超时时，CLI 提示服务可能仍在关闭，并给出依赖 Bridge 的 `server stop --force` 命令。仅在用户显式指定 `--mode` 时附上该参数。超时不会自动触发强杀或启动新实例。
+
 本地控制和 Task 滚动等待使用 `posix_kill($pid, 0)` 检查进程，失败立即读取 `posix_get_last_error()`。只有 `ESRCH` 表示不存在。`EPERM` 表示存在但无权发信号，其他错误直接报告。
 
 ### 快照强杀
 
 `server stop --force` 和 `server restart --force` 共用同一流程。**Bridge 只取快照，发信号的是执行命令的 CLI 进程。**
 
-1. CLI 读取运行描述，把 `runId` 作为 `expectedRunId` 调用 `serverProcessInfo`。使用当前目录和模式，避免沿用前一次状态查询的客户端。
-2. Bridge 通过 `getMasterPid()`、`getManagerPid()` 和 `getProcessInfoList()` 返回 `masterPid`、`managerPid` 和 `processes`。查询失败时 CLI 不发送信号。
-3. CLI 调用 `forceStop()`，按 manager、Registry 当前 PID、master 的顺序发送 `SIGKILL`。先处理 manager 可减少业务进程被拉起的机会。相同 PID 去重，跳过 0 和负值。
-4. CLI 保留逐 PID 结果，某一项失败仍继续处理其余目标。存在失败项时退出码为 1，否则为 0。
+1. CLI 按当前目录和模式读取运行描述，把 `runId` 作为 `expectedRunId` 调用 `serverProcessPids`。Bridge 不可用或查询失败时直接终止，CLI 不会改用 PID 文件单独强杀 master。
+2. Bridge 通过 Swoole 的 `getMasterPid()` 和 `getManagerPid()` 获取两个管理进程的 PID，通过 `array_column($registry->getProcessInfoList(), 'pid')` 提取业务 PID 列表。完整进程信息仍通过 `processInfo` 查询。
+3. [ServerControlService::forceStop()](src/Internal/Command/ServerControlService.php) 在去重前检查全部 PID。列表缺失或任一 PID 不是整数时，整次操作失败，不发送信号。校验通过后去重，跳过 0 和负值，兼容 BASE 模式没有独立 manager 的情况。
+4. CLI 按 manager、Registry 当前 PID、master 的顺序发送 `SIGKILL`。先处理 manager 可减少业务进程被拉起的机会。开始发送后逐项记录结果，某一项失败仍继续处理其余目标。存在失败项时退出码为 1，否则为 0。
+
+`serverProcessPids` 返回的 `data` 示例
+
+```php
+[
+    'masterPid' => 1000,
+    'managerPid' => 1001,
+    'pids' => [1002, 1003, 1004, 1005],
+]
+```
 
 | 结果 | 单项状态 | 回执 |
 | --- | --- | --- |
@@ -508,7 +533,7 @@ $reply = $client->call('app.stats', ['scope' => 'cache']);
 | 动作 | 行为 |
 | --- | --- |
 | `serverStatus` | 返回 `env` 环境快照与 `runtime` 原生统计 |
-| `serverProcessInfo` | 只读地返回[服务强杀快照](#快照强杀)，由 CLI 发送信号 |
+| `serverProcessPids` | 返回[强杀快照](#快照强杀)中的 `masterPid`、`managerPid` 和 `pids`，由 CLI 发送信号 |
 | `processInfo` | 返回 Registry 当前登记的运行记录 |
 | `processTerminate` | 逐项复核已选进程，发送 `SIGTERM` 或 `SIGKILL` |
 | `taskStatus`、`taskReload` | [查询 Task 与重载 Worker](#task-投递与重载) |
@@ -632,7 +657,7 @@ php easyswoole.php http build-doc --output=public/api.html
 1. 使用实际控制器目录，未指定时按[默认扫描路径](#dispatcher-配置与初始化)处理。`phar://` 路径明确报错，打包前在源码项目中执行检查与构建。
 2. 调用 `AnnotationChecker::check()`。`check` 到此结束，成功返回扫描路径和退出码 0。
 3. `build-doc` 从 DI 获取 `Document::class`，未注册时使用目录与命名空间构造 Document。先调用 `scan2Html()`，成功后才写文件。声明或 HTML 生成失败会保留旧产物。
-4. 默认写入 `RUNNING_ROOT/http-document.html`。`--output` 可用绝对路径或相对 `RUNNING_ROOT` 的路径，值不能为空。父目录由调用者准备，已有产物直接覆盖。
+4. 默认写入 `RUNNING_ROOT/http-document.html`。`--output` 可用绝对路径或相对 `RUNNING_ROOT` 的路径，值不能为空。HTML 生成成功后，命令递归创建缺失的父目录，再写入文件。已有产物直接覆盖。创建目录失败时，命令提示目标目录并以退出码 1 结束。
 
 `http build-doc` 不执行 `Index::doc()`。默认扫描按控制器和方法名生成地址，示例中 `Index::test` 对应 `/test`。若要在离线文档中展示 `/hello/{who}`，或指定项目名称、Host，可在 `bootstrap.php` 或 `EasySwooleEvent::initialize()` 中用 `Di::getInstance()->factory(Document::class, ...)` 注册工厂，在工厂内设置文档配置。
 
@@ -677,7 +702,7 @@ php tests/Integration/run.php
 | 运行实例 | 动态目录、只读项目、重复启动、跨代清理、PROCESS 与 BASE 模式退出时序 | [定位](tests/Unit/RuntimeLocationTest.php)、[占用与发布](tests/Unit/RuntimeInstanceTest.php)、[真实进程](tests/Integration/run.php) |
 | 服务控制 | 自定义 PID、信号错误、快照失败、部分结果、实例锁等待与超时 | [本地信号](tests/Unit/ServerControlServiceTest.php)、[强制停止](tests/Unit/ServerForceStopTest.php)、[重启](tests/Unit/ServerRestartTest.php) |
 | Bridge | 动作注册、目标换代、发送后超时、分段读写、包长、回复类型、二进制与闭包 | [客户端](tests/Unit/BridgeClientTest.php)、[协议](tests/Unit/ProtocolTest.php)、[回复](tests/Unit/BridgeReplyTest.php)、[内置动作](tests/Unit/BaseServiceTest.php) |
-| 组件管理 | 进程筛选、滚动换代、接单与退出、定时调度操作与立即执行 | [Process](tests/Unit/ProcessKillTest.php)、[Task](tests/Unit/TaskCommandTest.php)、[Crontab](tests/Unit/CrontabCommandTest.php) |
+| 组件管理 | 实时表格翻屏、进程筛选、滚动换代、接单与退出、定时调度操作与立即执行 | [实时视图](tests/Unit/CommandWatchTest.php)、[Process](tests/Unit/ProcessKillTest.php)、[Task](tests/Unit/TaskCommandTest.php)、[Crontab](tests/Unit/CrontabCommandTest.php) |
 | HTTP | 延迟初始化、钩子缓存、异常处理、提交次数、示例路由及文档 | [请求](tests/Unit/CoreTest.php)、[工具](tests/Unit/HttpCommandTest.php)、[联调](tests/Integration/run.php) |
 | 日志与输出 | 异常链、文件锁、终端颜色与重定向、数字 UID、中文与二进制展示 | [Trigger](tests/Unit/DefaultTriggerTest.php)、[Logger](tests/Unit/DefaultLoggerTest.php)、[状态](tests/Unit/ServerStatusTest.php) |
 
@@ -687,7 +712,8 @@ php tests/Integration/run.php
 
 | 环境 | 已验证范围 | 结果 |
 | --- | --- | --- |
-| macOS，PHP 8.4.27、Swoole 6.2.4、HTTP 4.0.2 | 完整单元回归 | 446 个测试，2614 个断言通过 |
+| macOS，PHP 8.4.27、Swoole 6.2.4、HTTP 4.0.2、Command 3.1.1 | 完整单元回归 | 465 个测试，2715 个断言通过 |
+| 同一本机环境，独立测试服务与伪终端 | 四条 `--watch` 命令，10 个进程、4 个 Task Worker、8 个定时任务、42 项服务状态 | 翻屏、刷新保留位置、窗口缩放、跳到首尾及退出恢复终端均通过 |
 | 同一本机环境 | 普通启动、守护模式、PROCESS 与 BASE 接管原始请求、只读项目五种真实进程场景 | 237 项检查通过 |
 | 同一本机环境，独立临时项目 | PROCESS 和 BASE 下保留强杀现场后直接启动，以及 `server restart --force` | 两种模式均更新 `runId`，7 个业务进程重新登记，HTTP 返回 200 |
 | Linux ARM64 Docker，PHP 8.4.29、Swoole 6.2.4 | 默认用户与 `user=www-data` 下强制停止、锁释放与再次启动，Bridge 同步阻塞 | 已验证快照目标退出，查询失败时未退回单杀 master |

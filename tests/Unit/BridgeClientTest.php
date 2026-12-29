@@ -333,9 +333,9 @@ final class BridgeClientTest extends FrameworkTestCase
             $instance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, $mode);
             $this->withServer($instance, static function (Socket $connection) use ($instance, $force): void {
                 $request = Protocol::receive($connection, Deadline::after(1));
-                self::assertSame($force ? 'serverProcessInfo' : 'serverStatus', $request['action']);
+                self::assertSame($force ? 'serverProcessPids' : 'serverStatus', $request['action']);
                 self::assertSame($instance->runId, $request['runId']);
-                $data = $force ? ['masterPid' => getmypid(), 'managerPid' => 0, 'processes' => []]
+                $data = $force ? ['masterPid' => getmypid(), 'managerPid' => 0, 'pids' => []]
                     : ['env' => [], 'runtime' => []];
                 Protocol::send($connection, ['code' => 'ok', 'runId' => $instance->runId, 'data' => $data], Deadline::after(1));
             }, static function () use ($runner, $mode, $force): void {

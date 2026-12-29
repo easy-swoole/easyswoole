@@ -6,6 +6,8 @@ namespace EasySwoole\EasySwoole\Internal\Command\DefaultCommand;
 
 use EasySwoole\Command\Console\Console;
 use EasySwoole\Command\Console\Selection\Choice;
+use EasySwoole\Command\Console\Text;
+use EasySwoole\Command\Console\View\TableView;
 use EasySwoole\Command\Contracts\CommandInterface;
 use EasySwoole\Command\Definition\ActionDefinition;
 use EasySwoole\Command\Definition\CommandDefinition;
@@ -30,7 +32,7 @@ class CrontabCommand implements CommandInterface
                 ->description('show crontab task info')
                 ->option(Option::string('mode', 'run mode, such as --mode=dev'))
                 ->option(Option::number('watch', 'refresh interval in seconds', implicit: 2)->validate(static fn($v) => $v === null || $v > 0 ? true : 'watch must be positive'))
-                ->metadata('watch', true)
+                ->metadata('watch', self::watchTable(...))
         );
         $definition->action(
             ActionDefinition::create('stop')
@@ -82,7 +84,7 @@ class CrontabCommand implements CommandInterface
     {
         $runtime = $this->runtime ?? Bridge::getInstance()->client();
         return match ($input->action()) {
-            'show' => $this->show($runtime),
+            'show' => $this->show($runtime, $input->provided('watch')),
             'stop', 'resume', 'runJobNow' => $this->task($input, $console, $runtime),
             'stopAll', 'resumeAll' => $this->allTasks($input, $runtime),
             'setCrontabRule' => $this->setCrontabRule($input, $runtime),
@@ -90,7 +92,7 @@ class CrontabCommand implements CommandInterface
         };
     }
 
-    private function show(BridgeClient $runtime): CommandResult
+    private function show(BridgeClient $runtime, bool $watch): CommandResult
     {
         $reply = $runtime->call('crontabInfo');
         if (!$reply->isSuccess()) {
@@ -99,7 +101,23 @@ class CrontabCommand implements CommandInterface
         if (!is_array($reply->data)) {
             throw new UnexpectedValueException('invalid crontab task list returned by Bridge');
         }
+        if ($watch && $reply->data) {
+            return CommandResult::success(data: $reply->data);
+        }
         return CommandResult::success($this->formatTaskList($reply->data), $reply->data);
+    }
+
+    private static function watchTable(array $tasks): TableView
+    {
+        $rows = [];
+        foreach ($tasks as $name => $task) {
+            $rows[] = [
+                Utility::formatCrontabLabel(['taskName' => (string) $name]),
+                empty($task['isStop']) ? 'running' : 'stopped', $task['taskRunTimes'] ?? 0,
+                Utility::formatTime($task['taskLastRunTime'] ?? null), Utility::formatTime($task['taskNextRunTime'] ?? null),
+            ];
+        }
+        return new TableView(['Name', 'State', 'Runs', 'Last run', 'Next run'], $rows);
     }
 
     private function formatTaskList(array $tasks): string
@@ -122,7 +140,7 @@ class CrontabCommand implements CommandInterface
             $error = $task['lastError'] ?? '';
             $errorTime = Utility::formatTime($task['lastErrorTime'] ?? null);
             if ($error !== '' || $errorTime !== '-') {
-                $error = preg_replace('/[\x00-\x1f\x7f]/', '?', $error);
+                $error = Text::clean($error, colors: false);
                 $lines[] = '    Last error ' . ($error === '' ? '-' : $error);
                 $lines[] = '    Last error time ' . $errorTime;
             }

@@ -12,8 +12,10 @@ use EasySwoole\EasySwoole\Ability\TaskManager;
 use EasySwoole\EasySwoole\Config;
 use EasySwoole\EasySwoole\Core;
 use EasySwoole\EasySwoole\EasySwooleEvent;
+use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 use EasySwoole\EasySwoole\SysConst;
 use EasySwoole\EasySwoole\Test\Support\FilesystemTestCase;
+use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -26,6 +28,29 @@ final class RuntimeLocationTest extends FilesystemTestCase
     {
         parent::setUp();
         $this->createProjectRoots();
+    }
+
+    public static function invalidModes(): iterable
+    {
+        yield '纯空白' => [" \t "];
+        yield '目录路径' => ['../dev'];
+        yield '空字节' => ["de\0v"];
+    }
+
+    #[DataProvider('invalidModes')]
+    public function testConfigRejectsInvalidModeBeforeLookingUpFile(string $mode): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('invalid run mode');
+        (new Config())->loadMode($mode);
+    }
+
+    #[DataProvider('invalidModes')]
+    public function testRuntimeInstanceRejectsInvalidMode(string $mode): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('invalid run mode');
+        new RuntimeInstance($this->directory, $mode);
     }
 
     public static function configLocations(): iterable
@@ -140,6 +165,8 @@ final class RuntimeLocationTest extends FilesystemTestCase
             self::assertSame(0, $runner->dispatch($arguments)->exitCode);
         }
         self::assertSame(2, $runner->dispatch(['server', 'stop', '--timeout=0'])->exitCode);
+        self::assertSame(2, $runner->dispatch(['server', 'status', '--mode=../dev'])->exitCode);
+        self::assertSame(0, $runner->dispatch(['server', 'status', '--mode=../dev', '--help'])->exitCode);
         self::assertFalse(class_exists(Core::class, false));
         self::assertSame([], Config::getInstance()->toArray());
     }

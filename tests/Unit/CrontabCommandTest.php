@@ -14,6 +14,19 @@ use PHPUnit\Framework\TestCase;
 
 final class CrontabCommandTest extends TestCase
 {
+    public function testShowCleansTaskNameRuleAndErrorOnlyForDisplay(): void
+    {
+        $tasks = ["\e[32m订单\e[0m" => ['taskRule' => "\e[2K* * * * *", 'lastError' => "\e[31m连接失败\e[0m\n超时"]];
+        $app = new Application();
+        $app->addCommand(new CrontabCommand(new RuntimeStub([BridgeReply::success($tasks)])));
+        $result = $app->dispatch(['crontab', 'show']);
+
+        self::assertSame(0, $result->exitCode);
+        self::assertStringContainsString("[1] 订单\n    Rule * * * * *   State running", $result->message);
+        self::assertStringContainsString("Last error 连接失败?超时\n", $result->message);
+        self::assertSame($tasks, $result->data);
+    }
+
     public function testInteractiveMultiSelectionRetriesConfirmationAndSubmitsOneBatchWithExpectedState(): void
     {
         $tasks = ['one' => ['taskRule' => '* * * * *', 'isStop' => 0], 'two' => ['taskRule' => '0 * * * *', 'isStop' => 1]];

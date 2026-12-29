@@ -217,12 +217,15 @@ final class RuntimeIntegration
     private function exerciseForceStop(): void
     {
         $before = $this->description();
-        $snapshot = $this->query('serverProcessInfo');
+        $snapshot = $this->query('serverProcessPids');
         $this->check($snapshot['code'] === 'ok' && $snapshot['data']['masterPid'] === $before['masterPid']
             && $snapshot['data']['managerPid'] > 0, '强杀快照读取当前 Swoole master 和 manager');
-        $pids = array_unique([$snapshot['data']['masterPid'], $snapshot['data']['managerPid'],
-            ...array_column($snapshot['data']['processes'], 'pid')]);
-        $this->check(count($snapshot['data']['processes']) === 7, '快照附带 Registry 当前记录，不登记 master/manager');
+        $registered = array_column($this->query('processInfo')['data'], 'pid');
+        $targets = $snapshot['data']['pids'];
+        sort($registered);
+        sort($targets);
+        $this->check(count($targets) === 7 && $targets === $registered, '强杀快照中的业务 PID 与 Registry 当前登记一致');
+        $pids = array_unique([$snapshot['data']['masterPid'], $snapshot['data']['managerPid'], ...$targets]);
         $stop = $this->command(['server', 'stop', '--force']);
         $this->check($stop['code'] === 0 && str_contains($stop['output'], 'process exit is not confirmed'),
             'CLI 强杀回执只声明逐 PID 发送结果');

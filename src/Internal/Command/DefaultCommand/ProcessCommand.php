@@ -6,6 +6,8 @@ namespace EasySwoole\EasySwoole\Internal\Command\DefaultCommand;
 
 use EasySwoole\Command\Console\Console;
 use EasySwoole\Command\Console\Selection\Choice;
+use EasySwoole\Command\Console\Text;
+use EasySwoole\Command\Console\View\TableView;
 use EasySwoole\Command\Contracts\CommandInterface;
 use EasySwoole\Command\Definition\ActionDefinition;
 use EasySwoole\Command\Definition\CommandDefinition;
@@ -14,6 +16,8 @@ use EasySwoole\Command\Input\Input;
 use EasySwoole\Command\Result\CommandResult;
 use EasySwoole\EasySwoole\Runtime\BridgeReply;
 use EasySwoole\EasySwoole\Ability\Bridge;
+use EasySwoole\EasySwoole\Config;
+use EasySwoole\EasySwoole\Core;
 use EasySwoole\EasySwoole\Runtime\BridgeClient;
 use EasySwoole\EasySwoole\Internal\Command\Utility;
 use UnexpectedValueException;
@@ -31,7 +35,7 @@ class ProcessCommand implements CommandInterface
                 ->description('show EasySwoole process list')
                 ->option(Option::string('mode', 'run mode, such as --mode=dev'))
                 ->option(Option::number('watch', 'refresh interval in seconds', implicit: 2)->validate(static fn($v) => $v === null || $v > 0 ? true : 'watch must be positive'))
-                ->metadata('watch', true)
+                ->metadata('watch', self::watchTable(...))
         );
         $definition->action(
             ActionDefinition::create('kill')
@@ -56,10 +60,13 @@ class ProcessCommand implements CommandInterface
             throw new UnexpectedValueException('invalid process list returned by Bridge');
         }
 
-        return match ($input->action()) {
-            'show' => CommandResult::success($this->formatProcessList($snapshot->data), $snapshot->data),
-            'kill' => $this->kill($input, $console, $runtime, $snapshot),
-        };
+        if ($input->action() === 'kill') {
+            return $this->kill($input, $console, $runtime, $snapshot);
+        }
+        if ($input->provided('watch') && $snapshot->data) {
+            return CommandResult::success(data: $snapshot->data);
+        }
+        return CommandResult::success($this->formatProcessList($snapshot->data), $snapshot->data);
     }
 
     private function kill(Input $input, Console $console, BridgeClient $runtime, BridgeReply $snapshot): CommandResult
@@ -116,6 +123,29 @@ class ProcessCommand implements CommandInterface
             $choices), multiple: true)->values();
     }
 
+    private static function watchTable(array $processes): TableView
+    {
+        // 仅在实时视图省略当前服务前缀，窄终端也能区分各个 Worker。
+        $prefix = Config::getInstance()->getConf('SERVER_NAME') . '.' . Core::getInstance()->runMode() . '.';
+        $now = (int) (microtime(true) * 1000);
+        $rows = [];
+        foreach ($processes as $process) {
+            $name = $process['processName'] ?? '?';
+            if (str_starts_with($name, $prefix)) {
+                $name = substr($name, strlen($prefix));
+            }
+            $heartbeatAt = $process['lastHeartbeatAt'] ?? null;
+            $rows[] = [
+                $process['pid'] ?? '-', Text::clean($name, colors: false),
+                isset($process['shutdownAt']) ? 'stopped' : 'active',
+                Utility::formatMemory($process['memoryUsage'] ?? null),
+                $heartbeatAt > 0 ? max(0, $now - $heartbeatAt) : '-',
+                $process['lastHeartbeatDelayMs'] ?? '-', $process['maxHeartbeatDelayMs'] ?? '-',
+            ];
+        }
+        return new TableView(['PID', 'Name', 'Reporter', 'Memory', 'Age(ms)', 'Last(ms)', 'Max(ms)'], $rows);
+    }
+
     private function formatProcessList(array $rows): string
     {
         if (!$rows) {
@@ -129,7 +159,7 @@ class ProcessCommand implements CommandInterface
         $now = (int) (microtime(true) * 1000);
         $lines = ['Processes (total: ' . count($rows) . ')'];
         foreach ($groups as $group => $members) {
-            $lines[] = "\n" . preg_replace('/[\x00-\x1f\x7f]/', '?', (string) $group) . ' (' . count($members) . ')';
+            $lines[] = "\n" . Text::clean((string) $group, colors: false) . ' (' . count($members) . ')';
             foreach ($members as $row) {
                 $lines[] = '  ' . $this->processLabel($row);
                 $lines[] = '    ' . $this->processDetails($row);
@@ -151,7 +181,7 @@ class ProcessCommand implements CommandInterface
 
     private function processLabel(array $row): string
     {
-        $name = preg_replace('/[\x00-\x1f\x7f]/', '?', $row['processName'] ?? '?');
+        $name = Text::clean($row['processName'] ?? '?', colors: false);
         return $name . '  PID ' . ($row['pid'] ?? '-') . '  Generation ' . ($row['generation'] ?? '-');
     }
 

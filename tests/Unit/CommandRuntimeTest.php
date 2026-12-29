@@ -90,15 +90,23 @@ final class CommandRuntimeTest extends TestCase
         try {
             self::assertSame(0, $runner->dispatch(['business', '--help'])->exitCode);
             self::assertSame(2, $runner->dispatch(['business', '--id=bad'])->exitCode);
-            $emptyMode = $runner->dispatch(['business', '--mode=', '--id=12']);
-            self::assertSame(2, $emptyMode->exitCode);
-            self::assertSame('mode cannot be empty', $emptyMode->message);
+            foreach ([
+                '' => 'mode cannot be empty',
+                " \t " => 'mode cannot be empty',
+                '../dev' => 'invalid run mode',
+                "de\0v" => 'invalid run mode',
+            ] as $mode => $message) {
+                $result = $runner->dispatch(['business', "--mode={$mode}", '--id=12']);
+                self::assertSame(2, $result->exitCode);
+                self::assertSame($message, $result->message);
+            }
             self::assertSame([], $runner->modes);
             self::assertSame(0, $created);
-            $result = $runner->dispatch(['business', '--mode=produce', '--id=12']);
+            // 空白只用于判空，有效模式名原样传递。
+            $result = $runner->dispatch(['business', '--mode= test env ', '--id=12']);
             self::assertSame(0, $result->exitCode);
             self::assertSame([$database, 12], $result->data);
-            self::assertSame(['produce'], $runner->modes);
+            self::assertSame([' test env '], $runner->modes);
             self::assertSame(1, $created);
 
             // 同一 Runner 再次分发时，业务工厂仍在本次初始化之后执行。
@@ -106,7 +114,7 @@ final class CommandRuntimeTest extends TestCase
             $result = $runner->dispatch(['business', '--id=13']);
             self::assertSame(0, $result->exitCode);
             self::assertSame([$database, 13], $result->data);
-            self::assertSame(['produce', 'dev'], $runner->modes);
+            self::assertSame([' test env ', 'dev'], $runner->modes);
             self::assertSame(2, $created);
         } finally {
             Di::getInstance()->delete('test.command.database');
@@ -244,11 +252,12 @@ final class CommandRuntimeTest extends TestCase
         };
         $terminal = new class extends Terminal {
             public bool $closed = false;
+            public array $frames = [];
             private float $time = 0;
             public function open(): void {}
             public function close(): void { $this->closed = true; }
             public function dimensions(): array { return [24, 80]; }
-            public function frame(string $text): void {}
+            public function frame(string $text): void { $this->frames[] = $text; }
             public function now(): float { return $this->time; }
             public function wait(float $seconds): bool { $this->time += max(.01, $seconds); return false; }
         };
@@ -256,6 +265,8 @@ final class CommandRuntimeTest extends TestCase
         $result = $runner->dispatch(['component', 'status', '--mode=test', '--watch'], new Console(terminal: $terminal));
         self::assertSame(['test'], $runner->modes);
         self::assertSame(3, $command->frames);
+        self::assertCount(2, $terminal->frames);
+        self::assertStringEndsWith('snapshot', $terminal->frames[1]);
         self::assertSame(1, $result->exitCode);
         self::assertSame('Bridge offline', $result->message);
         self::assertSame(['frame' => 3], $result->data);

@@ -26,7 +26,7 @@
         "easyswoole/http-annotation": "^5.0",
         "easyswoole/config": "^1.1",
         "easyswoole/task": "^3.0.2",
-        "easyswoole/command": "^3.0",
+        "easyswoole/command": "^3.1",
         "easyswoole/crontab": "^2.0.2",
         "easyswoole/http": "^4.0",
         "easyswoole/process": "^1.0.3"

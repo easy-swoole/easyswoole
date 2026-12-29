@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace EasySwoole\EasySwoole\Internal\Command;
 
 use RuntimeException;
+use UnexpectedValueException;
 
 /** PID 文件由 Swoole 创建和删除，控制端只读 PID 并发送信号。 */
 class ServerControlService
@@ -37,8 +38,18 @@ class ServerControlService
     /** 按已取得的快照尽力发送信号，不等待退出或补查遗漏进程。 */
     public function forceStop(array $snapshot): array
     {
+        if (!is_array($snapshot['pids'] ?? null)) {
+            throw new UnexpectedValueException('invalid PID list in server process snapshot');
+        }
+        $pids = [$snapshot['managerPid'] ?? null, ...$snapshot['pids'], $snapshot['masterPid'] ?? null];
+        // 去重前检查全部 PID，避免异常值被合并或已发送部分信号才发现错误。
+        foreach ($pids as $pid) {
+            if (!is_int($pid)) {
+                throw new UnexpectedValueException('invalid PID in server process snapshot');
+            }
+        }
+
         // 先停止 manager，减少终止业务进程期间被自动拉起的机会；master 最后处理。
-        $pids = [$snapshot['managerPid'], ...array_column($snapshot['processes'], 'pid'), $snapshot['masterPid']];
         $results = [];
         foreach (array_unique($pids) as $pid) {
             // BASE 模式可能没有独立 manager；绝不把 0 或负值作为信号目标。

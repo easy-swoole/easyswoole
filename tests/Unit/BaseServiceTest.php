@@ -114,11 +114,14 @@ final class BaseServiceTest extends FrameworkTestCase
         self::assertSame($settings, $config->getConf('MAIN_SERVER.SETTING'));
     }
 
-    public function testServerProcessSnapshotReadsSwooleIdentityWithoutRegisteringOrSignalling(): void
+    public function testServerProcessPidsReturnsOnlyPidsAndLeavesProcessInfoIntact(): void
     {
-        $rows = ['worker' => ['processId' => 'worker', 'pid' => 303, 'generation' => 2]];
+        $rows = [
+            'worker' => ['processId' => 'worker', 'pid' => 303, 'generation' => 2],
+            'bridge' => ['processId' => 'bridge', 'pid' => 404, 'memoryUsage' => 1024],
+        ];
         $registry = $this->createMock(ProcessRegistry::class);
-        $registry->expects(self::once())->method('getProcessInfoList')->willReturn($rows);
+        $registry->expects(self::exactly(2))->method('getProcessInfoList')->willReturn($rows);
         $registry->expects(self::never())->method('registerCurrent');
         $server = $this->createMock(Server::class);
         $server->expects(self::once())->method('getMasterPid')->willReturn(101);
@@ -126,9 +129,10 @@ final class BaseServiceTest extends FrameworkTestCase
         $service = new class($registry, $server, new TaskManager(), new Crontab()) extends BaseService {
             protected function signal(int $pid, int $signal): bool { TestCase::fail('快照查询不能发送信号'); }
         };
-        $reply = $this->dispatch($service, 'serverProcessInfo');
+        $reply = $this->dispatch($service, 'serverProcessPids');
         self::assertTrue($reply->isSuccess());
-        self::assertSame(['masterPid' => 101, 'managerPid' => 202, 'processes' => $rows], $reply->data);
+        self::assertSame(['masterPid' => 101, 'managerPid' => 202, 'pids' => [303, 404]], $reply->data);
+        self::assertSame($rows, $this->dispatch($service, 'processInfo')->data);
     }
 
     public function testCustomActionConflictingWithBuiltInFailsDuringAssembly(): void
