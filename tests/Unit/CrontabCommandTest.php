@@ -29,21 +29,48 @@ final class CrontabCommandTest extends TestCase
 
     public function testInteractiveMultiSelectionRetriesConfirmationAndSubmitsOneBatchWithExpectedState(): void
     {
-        $tasks = ['one' => ['taskRule' => '* * * * *', 'isStop' => 0], 'two' => ['taskRule' => '0 * * * *', 'isStop' => 1]];
-        $runtime = new RuntimeStub([new BridgeReply(data: $tasks, runId: 'selected-run'),
-            BridgeReply::success(['one' => ['code' => 'ok', 'message' => 'done'], 'two' => ['code' => 'ok', 'message' => 'done']])]);
+        $name = "\e[32m订单\e[0m\n同步";
+        $state = ['taskRule' => '* * * * *', 'isStop' => 0];
+        $tasks = [$name => $state + ['taskRunTimes' => 3], '123' => ['taskRule' => '0 * * * *', 'isStop' => 1]];
+        $results = [
+            $name => ['code' => 'ok', 'message' => "\e[32mupdated\e[0m\nok"],
+            '123' => ['code' => 'ok', 'message' => 'done'],
+        ];
+        $runtime = new RuntimeStub([new BridgeReply(data: $tasks, runId: 'selected-run'), BridgeReply::success($results)]);
         $fixture = (object)['interactive' => true, 'inputs' => ['1,2', 'ys', 'yes'], 'prompts' => []];
-        $this->expectOutputRegex('/Select crontab tasks to stop/');
+        $this->expectOutputRegex('/Select crontab tasks to stop.*\[1\] 订单\?同步/s');
         $app = new Application(); $app->addCommand(new CrontabCommand($runtime));
         $result = $app->dispatch(['crontab', 'stop'], new TestConsole($fixture));
         self::assertSame(0, $result->exitCode);
         self::assertCount(2, $runtime->calls);
         self::assertSame(['stopCrontabRule', ['targets' => [
-            ['taskName' => 'one', 'expected' => $tasks['one']],
-            ['taskName' => 'two', 'expected' => $tasks['two']],
+            ['taskName' => $name, 'expected' => $state],
+            ['taskName' => '123', 'expected' => $tasks['123']],
         ]], 3.0, 'selected-run'], $runtime->calls[1]);
         self::assertCount(3, $fixture->prompts);
+        self::assertStringContainsString('Stop tasks: 订单?同步, 123?', $fixture->prompts[1]);
         self::assertSame($fixture->prompts[1], $fixture->prompts[2]);
+        self::assertSame('订单?同步: updated?ok' . PHP_EOL . '123: done', $result->message);
+        self::assertSame($results, $result->data);
+    }
+
+    public function testExplicitTaskReceiptsKeepRawNamesAndData(): void
+    {
+        $name = "\e[32m订单\e[0m\n同步";
+        $message = "crontab job [{$name}] updated";
+        $data = [$name => ['code' => 'ok', 'message' => $message]];
+        $runtime = new RuntimeStub([BridgeReply::success($data), BridgeReply::success(message: $message)]);
+        $app = new Application();
+        $app->addCommand(new CrontabCommand($runtime));
+
+        $stop = $app->dispatch(['crontab', 'stop', '--taskName=' . $name]);
+        $rule = $app->dispatch(['crontab', 'setCrontabRule', '--taskName=' . $name, '--taskRule=* * * * *']);
+        self::assertSame($name, $runtime->calls[0][1]['targets'][0]['taskName']);
+        self::assertSame($name, $runtime->calls[1][1]['taskName']);
+        self::assertSame('crontab job [订单?同步] updated', $stop->message);
+        self::assertSame($stop->message, $rule->message);
+        self::assertSame($data, $stop->data);
+        self::assertSame($message, $rule->data);
     }
 
     public static function taskResults(): iterable

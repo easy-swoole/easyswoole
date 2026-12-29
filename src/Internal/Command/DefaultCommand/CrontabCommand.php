@@ -112,7 +112,7 @@ class CrontabCommand implements CommandInterface
         $rows = [];
         foreach ($tasks as $name => $task) {
             $rows[] = [
-                Utility::formatCrontabLabel(['taskName' => (string) $name]),
+                Text::clean((string) $name, colors: false),
                 empty($task['isStop']) ? 'running' : 'stopped', $task['taskRunTimes'] ?? 0,
                 Utility::formatTime($task['taskLastRunTime'] ?? null), Utility::formatTime($task['taskNextRunTime'] ?? null),
             ];
@@ -130,10 +130,9 @@ class CrontabCommand implements CommandInterface
         $lines = ['Crontab tasks (total: ' . count($tasks) . ", running: {$running}, stopped: {$stopped})"];
         $index = 0;
         foreach ($tasks as $name => $task) {
-            $task['taskName'] = (string) $name;
             $lines[] = '';
-            $lines[] = '[' . ++$index . '] ' . Utility::formatCrontabLabel($task);
-            $lines[] = '    ' . Utility::formatCrontabDetails($task);
+            $lines[] = '[' . ++$index . '] ' . Text::clean((string) $name, colors: false);
+            $lines[] = '    ' . $this->taskDetails($task);
             $runs = $task['taskRunTimes'] ?? 0;
             $lastRun = Utility::formatTime($task['taskLastRunTime'] ?? null);
             $lines[] = "    Runs {$runs}   Last run {$lastRun}";
@@ -146,6 +145,13 @@ class CrontabCommand implements CommandInterface
             }
         }
         return implode(PHP_EOL, $lines);
+    }
+
+    private function taskDetails(array $task): string
+    {
+        $rule = Text::clean($task['taskRule'] ?? '-', colors: false);
+        $state = empty($task['isStop']) ? 'running' : 'stopped';
+        return "Rule {$rule}   State {$state}   Next " . Utility::formatTime($task['taskNextRunTime'] ?? null);
     }
 
     private function task(Input $input, Console $console, BridgeClient $runtime): CommandResult
@@ -175,26 +181,19 @@ class CrontabCommand implements CommandInterface
                 return CommandResult::success('no crontab tasks available', []);
             }
             $verb = $action === 'runJobNow' ? 'run now' : $action;
-            $selected = $this->selectTasks($console, $snapshot->data, $verb);
-            if (!$selected) {
+            $targets = $this->selectTasks($console, $snapshot->data, $verb);
+            if (!$targets) {
                 return CommandResult::success('task selection cancelled', []);
             }
-            // 交互选择期间服务可能换代，任务的规则和暂停状态也可能改变。
             $runId = $snapshot->runId;
-            $targets = [];
-            foreach ($selected as $task) {
-                $targets[] = [
-                    'taskName' => $task['taskName'],
-                    'expected' => ['taskRule' => $task['taskRule'], 'isStop' => $task['isStop']],
-                ];
-            }
         }
 
         $timeout = $action === 'runJobNow' ? 7.0 * count($targets) : 3.0;
         $reply = $runtime->call($bridgeAction, ['targets' => $targets], $timeout, expectedRunId: $runId);
         $messages = [];
         foreach ($reply->data ?? [] as $name => $row) {
-            $messages[] = $taskName === null ? $name . ': ' . $row['message'] : $row['message'];
+            $message = $taskName === null ? $name . ': ' . $row['message'] : $row['message'];
+            $messages[] = Text::clean($message, colors: false);
         }
         return new CommandResult($reply->isSuccess() ? 0 : 1,
             $messages ? implode(PHP_EOL, $messages) : $reply->message, $reply->data);
@@ -204,15 +203,24 @@ class CrontabCommand implements CommandInterface
     {
         $items = [];
         foreach ($tasks as $name => $task) {
-            $task['taskName'] = (string) $name;
-            $items[] = new Choice($task['taskName'], Utility::formatCrontabLabel($task), $task, Utility::formatCrontabDetails($task));
+            $name = (string) $name;
+            // 标签只用于展示，提交原始任务名和选择时的状态，供 Bridge 执行前核对。
+            $items[] = new Choice(
+                id: $name,
+                label: Text::clean($name, colors: false),
+                value: [
+                    'taskName' => $name,
+                    'expected' => ['taskRule' => $task['taskRule'], 'isStop' => $task['isStop']],
+                ],
+                description: $this->taskDetails($task)
+            );
         }
-        $selected = $console->select("Select crontab tasks to {$verb}:", $items, multiple: true)->values();
-        if (!$selected) {
+        $selection = $console->select("Select crontab tasks to {$verb}:", $items, multiple: true);
+        if (!$selection->choices) {
             return [];
         }
-        $names = implode(', ', array_map(Utility::formatCrontabLabel(...), $selected));
-        return $console->confirm(ucfirst($verb) . " tasks: {$names}?") ? $selected : [];
+        $names = implode(', ', array_column($selection->choices, 'label'));
+        return $console->confirm(ucfirst($verb) . " tasks: {$names}?") ? $selection->values() : [];
     }
 
     private function allTasks(Input $input, BridgeClient $runtime): CommandResult
@@ -225,7 +233,8 @@ class CrontabCommand implements CommandInterface
     private function setCrontabRule(Input $input, BridgeClient $runtime): CommandResult
     {
         $reply = $runtime->call('setCrontabRule', ['taskName' => $input->option('taskName'), 'taskRule' => $input->option('taskRule')]);
-        return new CommandResult($reply->isSuccess() ? 0 : 1, $reply->message, $reply->isSuccess() ? $reply->message : null);
+        $message = $reply->message === null ? null : Text::clean($reply->message, colors: false);
+        return new CommandResult($reply->isSuccess() ? 0 : 1, $message, $reply->isSuccess() ? $reply->message : null);
     }
 
     private function reload(Input $input, BridgeClient $runtime): CommandResult

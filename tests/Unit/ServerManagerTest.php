@@ -120,6 +120,37 @@ final class ServerManagerTest extends FilesystemTestCase
 
     #[RunInSeparateProcess]
     #[PreserveGlobalState(false)]
+    #[TestWith([[]])]
+    #[TestWith([['open_http_protocol' => true]])]
+    public function testOccupiedPortThrowsBeforeRegisteringListener(array $setting): void
+    {
+        define('EASYSWOOLE_SERVER', 1);
+        $manager = new ServerManager();
+        $manager->createSwooleServer(0, EASYSWOOLE_SERVER, '127.0.0.1', ['log_file' => $this->directory . '/swoole.log']);
+
+        // 持有系统分配的端口，确保附属监听发生真实的地址冲突。
+        $socket = stream_socket_server('tcp://127.0.0.1:0');
+        self::assertIsResource($socket);
+        $port = (int) substr(strrchr(stream_socket_get_name($socket, false), ':'), 1);
+        try {
+            $manager->addServer('rpc', $port, SWOOLE_TCP, '127.0.0.1', $setting);
+        } catch (RuntimeException $error) {
+            self::assertGreaterThan(0, $error->getCode());
+            self::assertSame(
+                "Failed to listen on 127.0.0.1:{$port} for server 'rpc': " . swoole_strerror($error->getCode()),
+                $error->getMessage()
+            );
+            self::assertNull($manager->getSwooleServer('rpc'));
+            self::assertNull($manager->getEventRegister('rpc'));
+            return;
+        } finally {
+            fclose($socket);
+        }
+        self::fail('附属监听失败时应立即抛出异常');
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function testNamedListenersKeepTheirOwnPortsAndEventRegisters(): void
     {
         $server = new class('127.0.0.1', 0, SWOOLE_PROCESS) extends Server {

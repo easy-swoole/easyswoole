@@ -337,7 +337,7 @@ class Core
                     // 已提交或移交的响应不再发送；其余响应只安排一次提交。
                     try {
                         if ($response->isEndResponse() < Response::STATUS_REAL_END && !$response->send()) {
-                            Trigger::getInstance()->throwable(new RuntimeException('HTTP response commit failed'));
+                            throw new RuntimeException('HTTP response commit failed');
                         }
                     } catch (Throwable $error) {
                         Trigger::getInstance()->throwable($error);

@@ -111,16 +111,4 @@ LOGO;
         }
         return implode(PHP_EOL, $lines);
     }
-
-    public static function formatCrontabLabel(array $task): string
-    {
-        return Text::clean($task['taskName'], colors: false);
-    }
-
-    public static function formatCrontabDetails(array $task): string
-    {
-        $rule = Text::clean($task['taskRule'] ?? '-', colors: false);
-        $state = empty($task['isStop']) ? 'running' : 'stopped';
-        return "Rule {$rule}   State {$state}   Next " . self::formatTime($task['taskNextRunTime'] ?? null);
-    }
 }

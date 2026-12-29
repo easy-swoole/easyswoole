@@ -39,7 +39,7 @@ class ProcessCommand implements CommandInterface
         );
         $definition->action(
             ActionDefinition::create('kill')
-                ->description('kill EasySwoole process')
+                ->description('Kill processes matching any specified filter (OR) without confirmation.')
                 ->option(Option::string('mode', 'run mode, such as --mode=dev'))
                 ->option(Option::integer('pid', 'kill specified pid')->validate(static fn($v) => $v === null || $v > 0 ? true : 'pid must be a positive integer'))
                 ->option(Option::string('group', 'match process group')->validate(static fn($v) => $v === null || trim($v) !== '' ? true : 'group cannot be empty'))
@@ -111,7 +111,8 @@ class ProcessCommand implements CommandInterface
             'signal' => $force ? SIGKILL : SIGTERM], expectedRunId: $snapshot->runId);
         $messages = [];
         foreach ($reply->data ?? [] as $row) {
-            $messages[] = ($row['processName'] ?? $row['target']['processId'] ?? '?') . ': ' . $row['message'];
+            $name = $row['processName'] ?? $row['target']['processId'] ?? '?';
+            $messages[] = Text::clean($name . ': ' . $row['message'], colors: false);
         }
         return new CommandResult($reply->isSuccess() ? 0 : 1, $messages ? implode(PHP_EOL, $messages) : $reply->message, $reply->data);
     }

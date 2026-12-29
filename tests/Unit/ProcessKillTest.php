@@ -104,6 +104,24 @@ final class ProcessKillTest extends TestCase
         self::assertCount(1, $runtime->calls);
     }
 
+    public function testKillReceiptsKeepOneLinePerProcessAndPreserveRawResults(): void
+    {
+        $rows = $this->rows();
+        $rows[0]['processName'] = "\e[32m队列\e[0m\n消费";
+        $data = [
+            $rows[0] + ['code' => 'ok', 'message' => 'signal sent'],
+            ['target' => $rows[1], 'code' => 'error', 'message' => "\e[31msignal\e[0m\nfailed"],
+        ];
+        $runtime = new RuntimeStub([new BridgeReply(data: $rows, runId: 'run'), BridgeReply::failure('failed', $data)]);
+        $app = new Application();
+        $app->addCommand(new ProcessCommand($runtime));
+        $result = $app->dispatch(['process', 'kill', '--pid=123', '--name=second']);
+
+        self::assertSame(1, $result->exitCode);
+        self::assertSame('队列?消费: signal sent' . PHP_EOL . 'two: signal?failed', $result->message);
+        self::assertSame($data, $result->data);
+    }
+
     public function testChangedGenerationIsReturnedAsFailureWithPerTargetResult(): void
     {
         $data = [['target' => $this->rows()[0], 'code' => 'error', 'message' => 'process has exited or changed']];

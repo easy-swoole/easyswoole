@@ -444,11 +444,16 @@ final class CoreTest extends FrameworkTestCase
 
     public static function failedCommits(): array
     {
-        return ['返回失败' => [false], '抛出异常' => [true]];
+        return [
+            '提交返回失败' => [false, false],
+            '提交抛出异常' => [true, false],
+            '提交返回失败后 Trigger 抛出异常' => [false, true],
+            '提交抛出异常后 Trigger 抛出异常' => [true, true],
+        ];
     }
 
     #[DataProvider('failedCommits')]
-    public function testCommitFailureIsLoggedWithoutCallingExceptionHandlerOrSendingAgain(bool $throws): void
+    public function testCommitFailureIsReportedOnceWithoutRetrying(bool $sendThrows, bool $triggerThrows): void
     {
         [, , , $callback] = $this->prepareWorkerCallbacks(true);
         Di::getInstance()->set(SysConst::HTTP_GLOBAL_ON_REQUEST, static function ($request, Response $response): bool {
@@ -459,7 +464,9 @@ final class CoreTest extends FrameworkTestCase
             self::fail('提交失败不重新进入用户异常处理器');
         });
         $trigger = $this->createMock(TriggerInterface::class);
-        $trigger->expects(self::once())->method('throwable')->with(self::isInstanceOf(RuntimeException::class));
+        $message = $sendThrows ? 'transport failed' : 'HTTP response commit failed';
+        $report = $trigger->expects(self::once())->method('throwable')
+            ->with(self::callback(static fn (RuntimeException $error) => $error->getMessage() === $message));
         Trigger::getInstance($trigger);
 
         $nativeRequest = SwooleRequest::create();
@@ -469,10 +476,15 @@ final class CoreTest extends FrameworkTestCase
         $nativeResponse->expects(self::never())->method('isWritable');
         $nativeResponse->expects(self::once())->method('status')->with(200)->willReturn(true);
         $end = $nativeResponse->expects(self::once())->method('end')->with('body');
-        if ($throws) {
+        if ($sendThrows) {
             $end->willThrowException(new RuntimeException('transport failed'));
         } else {
             $end->willReturn(false);
+        }
+        if ($triggerThrows) {
+            $failure = new RuntimeException('trigger failed');
+            $report->willThrowException($failure);
+            $this->expectExceptionObject($failure);
         }
         $callback($nativeRequest, $nativeResponse);
     }

@@ -72,11 +72,18 @@ class ServerManager
 
     public function addServer(string $serverName, int $port, int $type = SWOOLE_TCP, string $listenAddress = '0.0.0.0', array $setting = []): EventRegister
     {
-        $eventRegister = new EventRegister();
         $subPort = $this->swooleServer->addlistener($listenAddress, $port, $type);
+        if ($subPort === false) {
+            $code = swoole_last_error();
+            throw new RuntimeException(
+                "Failed to listen on {$listenAddress}:{$port} for server '{$serverName}': " . swoole_strerror($code),
+                $code
+            );
+        }
         if (!empty($setting)) {
             $subPort->set($setting);
         }
+        $eventRegister = new EventRegister();
         $this->subServer[$serverName] = [
             'port' => $subPort,
             'eventRegister' => $eventRegister,
