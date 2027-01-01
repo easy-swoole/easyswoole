@@ -168,14 +168,18 @@ Task、Crontab 和 Bridge 由框架登记到同一注册器并统一挂载。Tas
 php easyswoole.php process show
 php easyswoole.php process kill --pid=12345
 php easyswoole.php task show
-php easyswoole.php task reload --rolling --timeout=10
+php easyswoole.php task reload
 php easyswoole.php crontab show
 php easyswoole.php crontab stop --taskName=demo
 ```
 
-各层级使用 --help 查看参数。运行管理通过本机内置 Bridge 访问已启动的实例，不重复执行应用 initialize。进程列表包含业务 Worker、Task、Crontab、Bridge 和自定义进程；master、manager 由 Swoole 管理，不接入框架进程登记和 process show/kill。心跳延迟用于观察事件循环被同步代码阻塞的情况。Task 业务投递直接使用 Task 组件。
+各层级使用 --help 查看参数。运行管理通过 Bridge 3.x 组件访问已启动的实例，不重复执行应用 initialize。进程列表包含业务 Worker、Task、Crontab、Bridge 和自定义进程；master、manager 由 Swoole 管理，不接入框架进程登记和 process show/kill。心跳延迟用于观察事件循环被同步代码阻塞的情况。Task 业务投递直接使用 Task 组件。
 
-内部管理入口在启动或重启期间允许暂不可用，收到错误后可稍后再次查询。变更请求发送后若未收到回复，结果标记为未知，不自动重试。server stop/reload 按运行描述记录的实际 PID 文件控制服务，Bridge 不可用时仍可使用。server reload 只重载原生 Worker；Task、Crontab 使用各自的 reload 命令。
+管理协议第 3 版使用 Unix Socket 和长度前缀 JSON。外部工具可根据运行描述直接访问 `BaseService`，查询运行时数据或调用组件接口。`process kill`、`task reload` 和 `crontab reload` 由 CLI 在本机发送信号，需要相应的进程权限。应用命令使用组件的 `CommandInterface` 注册。升级前请先用旧版 CLI 停止旧服务，更新两端后重新启动。详见 [Bridge 通信与扩展](design.md#bridge-通信与扩展)。
+
+内部管理入口在启动或重启期间允许暂不可用，收到错误后可稍后再次查询。变更请求发送后若未收到回复，结果标记为未知，不自动重试。server stop/reload 按运行描述记录的实际 PID 文件控制服务，Bridge 不可用时仍可使用。`server reload` 只重载原生 Worker。
+
+`task reload` 和 `crontab reload` 默认向对应组件的所有登记进程发送 `SIGTERM`，加 `--force` 则发送 `SIGKILL`，可能中断正在执行的任务。命令逐项报告信号发送结果，随后返回。Task 重载期间可能暂时没有 Worker 接单，可用 `task show` 查看接单状态。
 
 ### 开发验证
 

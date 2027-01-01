@@ -9,7 +9,7 @@ use EasySwoole\Crontab\JobInterface;
 use EasySwoole\EasySwoole\Ability\Bridge;
 use EasySwoole\EasySwoole\Ability\Crontab;
 use EasySwoole\EasySwoole\Ability\TaskManager;
-use EasySwoole\EasySwoole\Runtime\BridgeReply;
+use App\FixtureCommand;
 use App\HttpController\Index;
 use EasySwoole\EasySwoole\Internal\Http\Dispatcher;
 use EasySwoole\HttpAnnotation\Document\Document;
@@ -58,14 +58,14 @@ final class EasySwooleEvent implements Event
         $config->setConf('TEMP_DIR', $directory . '/');
         $config->setConf('LOG.dir', $directory . '/Log/');
         file_put_contents($config->tempDir() . '/events', "initialize\n", FILE_APPEND);
-        $bridge = Bridge::getInstance();
-        $bridge->register('fixture.echo', static fn (array $arguments): BridgeReply => BridgeReply::success([
+        $commands = Bridge::getInstance()->getCommandContainer();
+        $commands->set(new FixtureCommand('fixture.echo', static fn (array $arguments): array => [
             'arguments' => $arguments, 'pid' => getmypid(), 'mode' => Core::getInstance()->runMode(),
         ]));
-        $bridge->register('fixture.control', static fn (array $arguments): BridgeReply => BridgeReply::success([
-            ProcessRegistry::getInstance()->getProcessInfo('easyswoole.bridge') + ['deferred' => true, 'signal' => SIGKILL],
+        $commands->set(new FixtureCommand('fixture.control', static fn (): array => [
+            ProcessRegistry::getInstance()->getProcessInfo('RuntimeTest.dev.Bridge') + ['deferred' => true, 'signal' => SIGKILL],
         ]));
-        $bridge->register('fixture.fail', static fn (array $arguments): BridgeReply => throw new RuntimeException('fixture action failed'));
+        $commands->set(new FixtureCommand('fixture.fail', static fn () => throw new RuntimeException('fixture action failed')));
         $di = Di::getInstance();
         $di->factory(Document::class, static function (): Document {
             $config = Dispatcher::getInstance()->getConfig();
@@ -92,15 +92,16 @@ final class EasySwooleEvent implements Event
             file_put_contents(EASYSWOOLE_TEMP_DIR . '/http-hooks', "after:{$path}\n", FILE_APPEND);
             if (in_array($path, ['/afterFailure', '/doubleFailure'], true)) { throw new RuntimeException('after request failed'); }
         });
-        $di->set(SysConst::HTTP_EXCEPTION_HANDLER, static function ($error, $request, $response): void {
-            file_put_contents(EASYSWOOLE_TEMP_DIR . '/http-hooks', 'exception:' . $request->getUri()->getPath() . "\n", FILE_APPEND);
-            if ($request->getUri()->getPath() === '/handledFailure') {
-                $response->withStatus(409)->write('handled');
-                return;
-            }
-            throw new RuntimeException('exception handler failed', previous: $error);
-        });
-
+        if ($config->getConf('TEST_HTTP_EXCEPTION_HANDLER')) {
+            $di->set(SysConst::HTTP_EXCEPTION_HANDLER, static function ($error, $request, $response): void {
+                file_put_contents(EASYSWOOLE_TEMP_DIR . '/http-hooks', 'exception:' . $request->getUri()->getPath() . "\n", FILE_APPEND);
+                if ($request->getUri()->getPath() === '/handledFailure') {
+                    $response->withStatus(409)->write('handled');
+                    return;
+                }
+                throw $error;
+            });
+        }
     }
 
     public static function mainServerCreate(EventRegister $register)
@@ -111,7 +112,7 @@ final class EasySwooleEvent implements Event
         ProcessRegistry::getInstance()->addProcess(new RuntimeTestProcess($config));
         TaskManager::getInstance()->getConfig()->addRegistryTask(RuntimeTestTask::class);
         Crontab::getInstance()->register(new RuntimeTestJob());
-        Bridge::getInstance()->register('fixture.main', static fn (array $arguments): BridgeReply => BridgeReply::success('mainServerCreate'));
+        Bridge::getInstance()->getCommandContainer()->set(new FixtureCommand('fixture.main', static fn (): string => 'mainServerCreate'));
         foreach ([EventRegister::onBeforeShutdown, EventRegister::onShutdown,
             EventRegister::onBeforeReload, EventRegister::onAfterReload] as $event) {
             $register->add($event, static function () use ($event): void {

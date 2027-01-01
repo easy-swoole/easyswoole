@@ -14,6 +14,7 @@ final class DefaultLoggerTest extends FilesystemTestCase
     public static function prefixes(): iterable
     {
         yield 'with prefix' => ['dev', 'dev.log_'];
+        yield 'zero prefix' => ['0', '0.log_'];
         yield 'null prefix' => [null, 'log_'];
         yield 'empty prefix' => ['', 'log_'];
     }

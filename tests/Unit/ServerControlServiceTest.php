@@ -75,7 +75,7 @@ final class ServerControlServiceTest extends TestCase
             protected function signal(int $pid, int $signal): bool { return $signal !== 0; }
             protected function signalError(): int { return 1; }
             protected function now(): float { return $this->time; }
-            protected function pause(): void { $this->time += 1; }
+            protected function pause(float $seconds): void { $this->time += $seconds; }
         };
         $file = tempnam(sys_get_temp_dir(), 'es-posix-');
         file_put_contents($file, '123');
@@ -187,7 +187,7 @@ final class ServerControlServiceTest extends TestCase
         $file = tempnam(sys_get_temp_dir(), 'es-cli-');
         file_put_contents($file, '123');
         try {
-            $this->expectExceptionMessage('cannot check server PID 123: ' . posix_strerror(5));
+            $this->expectExceptionMessage('cannot check PID 123: ' . posix_strerror(5));
             $service->{$operation}($file);
         } finally {
             self::assertFileExists($file);

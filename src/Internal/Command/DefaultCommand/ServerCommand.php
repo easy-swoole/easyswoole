@@ -45,7 +45,7 @@ class ServerCommand implements CommandInterface
                 ->description('stop EasySwoole server')
                 ->option(Option::string('mode', 'run mode, such as --mode=dev'))
                 ->option(Option::flag('force', 'fetch a PID snapshot from Bridge and send SIGKILL from the CLI; exit is not guaranteed'))
-                ->option(Option::number('timeout', 'stop timeout in seconds; with --force, limits the Bridge snapshot request', default: 15)
+                ->option(Option::number('timeout', 'seconds to wait for PID exit and instance lock release; with --force, limits the Bridge snapshot request', default: 15)
                     ->validate(static fn ($value) => $value > 0 ? true : 'timeout must be positive'))
         );
         $definition->action(
@@ -123,10 +123,9 @@ class ServerCommand implements CommandInterface
             return CommandResult::success("reload signal sent to PID {$pid} for native Swoole Workers only at " . date('Y-m-d H:i:s'));
         }
 
-        // 重启时，停止服务和等待实例锁释放共用一次时间预算。
-        $timeout = $input->option('timeout');
+        // 停止和重启共用同一条停止流程，等待锁释放时只使用剩余预算。
         $restart = $input->action() === 'restart';
-        $deadline = ($restart || $force) ? Deadline::after($timeout) : null;
+        $deadline = Deadline::after($input->option('timeout'));
         if ($force) {
             $result = $this->forceStop($description, $deadline);
             if (!$restart || $result->exitCode !== 0) {
@@ -137,7 +136,7 @@ class ServerCommand implements CommandInterface
         } else {
             ['pid' => $pid, 'stopped' => $stopped] = $this->server->stop(
                 $description['pidFile'],
-                $deadline?->remaining() ?? $timeout
+                $deadline->remaining()
             );
             if (!$stopped) {
                 $command = 'php easyswoole.php server stop --force';
@@ -151,14 +150,22 @@ class ServerCommand implements CommandInterface
                     . "To force stop via Bridge, run:\n{$command}"
                 );
             }
-            if (!$restart) {
-                return CommandResult::success("server stop for pid {$pid} at " . date('Y-m-d H:i:s'));
-            }
         }
-        $instance->acquire($deadline->remaining());
-        $instance->release();
-        $console->line("server stopped for pid {$pid}; restarting");
 
+        if (!$instance->waitForRelease($deadline->remaining())) {
+            $reason = $force
+                ? 'The instance lock is still held after sending SIGKILL.'
+                : "PID {$pid} has exited, but the instance lock is still held.";
+            return CommandResult::failure(
+                $reason . " Some processes may still be running.\n"
+                . "To inspect processes with the lock file open, run:\nlsof " . escapeshellarg($instance->lockPath)
+            );
+        }
+        if (!$restart) {
+            return CommandResult::success("server stop for pid {$pid} at " . date('Y-m-d H:i:s'));
+        }
+
+        $console->line("server stopped for pid {$pid}; restarting");
         // 复用命令执行前已初始化的应用，旧实例退出后才创建新服务。
         return $this->start($input, $console);
     }

@@ -8,7 +8,7 @@
 | 命令会加载哪些配置，支持哪些参数？ | [命令入口与初始化](#命令入口与初始化) · [命令清单](#命令清单) |
 | 服务部署在哪里，如何停止或重启？ | [运行目录与实例](#运行目录与实例) · [命令与服务控制](#命令与服务控制) |
 | 如何判断进程阻塞、换代或恢复接单？ | [进程登记与心跳](#进程登记与心跳) · [Task 与 Crontab](#task-与-crontab) |
-| 如何注册管理动作，协议怎样传输数据？ | [Bridge 通信与扩展](#bridge-通信与扩展) · [帧格式与回复](#帧格式与回复) |
+| 如何注册管理命令，协议怎样传输数据？ | [Bridge 通信与扩展](#bridge-通信与扩展) · [帧格式与回复](#帧格式与回复) |
 | 请求如何结束，命令怎样生成接口文档？ | [HTTP 请求与响应](#http-请求与响应) · [HTTP 示例与工具命令](#http-示例与工具命令) |
 | 如何排查异常、查找回归用例？ | [日志与错误处理](#日志与错误处理) · [验证与当前状态](#验证与当前状态) |
 
@@ -23,7 +23,7 @@
 | [Runtime](src/Runtime/) | 提供事件注册器、服务实例文件管理、Bridge 客户端和回复类型 |
 | [Internal/Environment](src/Internal/Environment.php) | 入口清理缓存，启动与状态查询共用环境快照逻辑 |
 | [Internal/Command](src/Internal/Command/) | 定义内置组命令，组织交互、服务控制和输出 |
-| [Internal/Bridge](src/Internal/Bridge/) | `Protocol` 编解码，`BridgeProcess` 处理连接，`BaseService` 执行内置动作 |
+| [Internal/Bridge](src/Internal/Bridge/) | `BaseService` 实现组件的命令接口，核对实例、查询运行时数据并转发组件接口 |
 | [Internal/Http](src/Internal/Http/) | 提供使用框架默认控制器配置的 Dispatcher 单例 |
 | [Resource](src/Resource/) | 安装模板、欢迎页与示例 404 页 |
 
@@ -43,10 +43,10 @@ Core::getInstance()->initialize($mode)->createServer()->start();
 
 ```text
 首次获取 Core         加载 EasySwooleEvent.php
-initialize()          模式配置 → 用户 initialize
+initialize()          固定运行模式 → 加载模式配置 → 用户 initialize
                       → 运行目录与默认文件路径 → 日志和错误处理
 仅命令行启动           应用守护模式与用户设置，输出启动环境
-createServer()        实例占用锁 → 主 Server → 默认事件
+createServer()        取得实例锁 → 清除旧运行描述 → 主 Server → 默认事件
                       → 用户 mainServerCreate → 登记组件进程 → 统一挂载
 start()               命名进程 → 绑定最终事件 → 启动 Swoole
 默认 onStart          原子发布运行描述
@@ -57,6 +57,16 @@ start()               命名进程 → 绑定最终事件 → 启动 Swoole
 CLI 在加载 Composer 后、执行 `bootstrap.php` 前调用 `Environment::clearCache()`。直接启动时，Core 构造方法在加载事件文件前调用同一方法。方法通过局部静态变量确保一次启动只清理一次，按顺序调用可用的 `apc_clear_cache()` 和 `opcache_reset()`。
 
 `runId` 在 fork 前生成。Worker 启动后登记自身。各组件按自己的生命周期建立状态。`Core::start()` 和装配后直接调用 `ServerManager::start()` 共用同一套锁释放逻辑。
+
+### 运行模式与初始化
+
+应用通过 `Core::getInstance()` 获取单例。运行模式由启动方确定，框架不在多个手工创建的 Core 对象之间同步状态。
+
+- 命令行启动时，[CommandRunner](src/Ability/CommandRunner.php) 校验显式传入的 `--mode`，缺省使用 `dev`。模式名按原字符串传递，`0` 和 `00` 分别加载 `0.php` 和 `00.php`。
+- 直接启动时，`runMode()` 和 `runMode(null)` 读取当前模式，初始值为 `dev`。初始化前可用 `runMode($mode)` 预设模式。`initialize()` 沿用当前值，`initialize($mode)` 传入字符串时覆盖预设值。
+- `initialize()` 在调用 `loadEnv()` 前将实例的 `$hasInit` 设为 `true`。从这一刻起，任何模式写入（包括写入相同的值）及重复初始化都会抛出 `LogicException`。配置文件和应用初始化事件只能读取模式。
+
+初始化失败时，已执行的配置脚本和应用回调可能留下副作用。Core 保留已选模式和初始化标记，重试需要启动新进程。若只需访问其他模式的运行实例，可使用[显式指定模式的 Bridge 客户端](#客户端如何定位服务)，无需重新初始化 Core。
 
 ### 配置阶段
 
@@ -82,7 +92,7 @@ public static function initialize()
 
 事件返回后，Core 创建最终目录，把规范化的路径写回配置并定义 `EASYSWOOLE_TEMP_DIR`、`EASYSWOOLE_LOG_DIR`。显式设置的 `pid_file` 和 `log_file` 保持原值。一次 CLI 调用使用一个模式，目录常量在进程内固定。
 
-`mainServerCreate()` 执行时主服务已经按配置创建，在这里修改主服务配置或再次调用主 Server 的 `set()` 属于错误用法，框架不会同步两处状态。只登记回调的 [Bridge 动作](#注册自定义动作)可以更早注册。
+`mainServerCreate()` 执行时主服务已经按配置创建，在这里修改主服务配置或再次调用主 Server 的 `set()` 属于错误用法，框架不会同步两处状态。[Bridge 命令](#注册自定义命令)可以更早注册。
 
 ### 事件与覆盖语义
 
@@ -98,14 +108,13 @@ public static function initialize()
 | 方法 | 可见性 | 职责 |
 | --- | --- | --- |
 | `__construct()` | public | 补版本、服务类型、双根目录和 PHAR 常量，加载事件文件。仅在 Phar 扩展可用时检测包环境 |
-| `runMode()` | public | 读取或设置模式，初始值为 `dev` |
-| `initialize()` | public | 加载模式配置，执行用户初始化，再准备目录和安装错误处理 |
+| `runMode()` | public | 读取当前模式，仅初始化前可写入 |
+| `initialize()` | public | 固定模式并加载配置，执行用户初始化，再准备目录和安装错误处理。只允许调用一次 |
 | `loadEnv()` | public | 调用 `Config::loadMode()` 加载全局配置，缺少模式文件时失败 |
 | `sysDirectoryInit()` | private | 准备临时目录与日志目录，补充默认 PID 文件和 Swoole 日志路径 |
 | `registerErrorHandler()` | private | 配置 Logger、Trigger、PHP 错误处理器与退出回调 |
-| `createServer()` | public | 检查主服务配置、取得实例锁、创建服务、安排事件和组件装配 |
+| `createServer()` | public | 检查主服务配置、取得实例锁、清除旧运行描述、创建服务、安排事件和组件装配 |
 | `registerDefaultCallBack()` | private | 登记运行描述、Worker 监控、manager 命名和默认 HTTP 回调 |
-| `handleHttpException()` | private | 执行用户异常处理器，必要时准备默认 500 |
 | `extraHandler()` | private | 登记 Task、Crontab、Bridge，统一挂载 |
 | `start()` | public | 命名进程，将事件绑定和服务启动交给 ServerManager |
 | `setProcessName()` | protected | 忽略空名称，跳过 Darwin、CYGWIN、WINNT，优先尝试 `cli_set_process_title()`，其次使用 `swoole_set_process_name()` |
@@ -138,7 +147,7 @@ require __DIR__ . '/vendor/bin/easyswoole.php';
 
 [CommandRunner](src/Ability/CommandRunner.php) 继承 Command 组件的 Application。构造时由 [DefaultCommandProvider](src/Internal/Command/DefaultCommandProvider.php) 通过 `CommandRegistry::add()` 直接注册六个内置命令。同一个 Runner 复用这些实例，管理命令在执行时按当前模式取得 Bridge 客户端。
 
-项目可在 `bootstrap.php` 中通过 `CommandRunner::getInstance()->addProvider(...)` 注册组件命令。构造时依赖数据库等初始化资源的命令使用 `CommandRegistry::register($definition, $factory)`。帮助和输入校验失败都不会调用工厂。一次分发中的 `--watch` 刷新复用同一个实例，下次分发重新调用工厂。
+项目可在 `bootstrap.php` 中通过 `CommandRunner::getInstance()->addProvider(...)` 注册组件命令。构造时依赖数据库等初始化资源的命令使用 `CommandRegistry::register($definition, $factory)`。帮助和输入校验失败都不会调用工厂。一次分发中的 `--watch` 刷新复用同一个实例。在同一进程再次分发需要初始化的命令时，Core 在读取第二份配置和调用命令工厂前拒绝执行，命令返回退出码 1。
 
 `runtime` 元数据的优先级是动作、命令、默认 `true`。命令复用已绑定的 `mode`，缺省取 `dev`。自定义命令如需选择环境，应在定义中声明 `mode` 选项。
 
@@ -157,8 +166,9 @@ require __DIR__ . '/vendor/bin/easyswoole.php';
 | --- | --- |
 | 无参数或只有组名 | 分别显示命令列表或本组动作和选项 |
 | 各层 `--help` | 检查未知选项，跳过必填和值校验。颜色和拼写建议由 Command 提供 |
-| 显式 `--mode=` | 构造命令前报告 `mode cannot be empty`，退出码 2 |
-| 指定了模式，但配置文件缺失 | 加载配置失败，退出码 1 |
+| 显式 `--mode=` 或模式名仅含空白 | 初始化前报告 `mode cannot be empty`，退出码 2 |
+| 显式 `--mode=0` | 加载 `0.php`，默认 PID 文件为 `0.pid`，默认应用日志为 `0.log_YYYYMM.log` |
+| 指定了模式，但配置文件缺失 | `Config::loadMode()` 按双根目录规则查找后抛出异常，命令报告失败，退出码 1 |
 | `--no-interaction` | 本次调用禁用交互。安装保留已有文件，需要选择目标时须显式传参，与 `--watch` 同用会失败 |
 
 包内脚本只移除一次脚本名，识别 `--` 之前独立出现的 `--no-interaction`，然后传入 `Console(allowInteraction: false)`。`--` 后面的字面参数和选项值内的同名文本保留。该开关没有赋值形式。直接使用 PHP 调用时传入 Console 控制交互或 JSON 输出，目前没有全局 `--json` 选项。
@@ -204,12 +214,14 @@ TEMP_DIR/
 | 文件 | 作用 | 释放或清理时机 |
 | --- | --- | --- |
 | `{mode}.instance.lock` | 同目录、同模式只能有一个运行实例。守护化和 fork 后子进程继承句柄 | 各进程只关闭自己的引用，最后一个引用关闭后锁释放 |
-| `{mode}.json` | 默认 `onStart` 发布运行描述 | 默认 `onShutdown` 只在 `runId` 匹配时删除。子进程换代不清理 |
+| `{mode}.json` | 默认 `onStart` 发布运行描述 | 默认 `onShutdown` 按 `runId` 清理。下次正式启动取得锁后清除残留描述。子进程换代不清理 |
 | `pid_file` 指定的文件 | Swoole 写入供普通控制使用的 PID | Swoole 在正常退出时删除。CLI 不改写或删除此文件 |
 
-普通启动用 `acquire()` 尝试非阻塞独占锁，占用中立即失败。完整重启可以用 `acquire($timeout)` 限时等待。`release()` 只关闭本进程的句柄，避免用 `LOCK_UN` 提前解除全服务共用的锁。
+普通启动用 `acquire()` 尝试非阻塞独占锁，占用中立即失败。`release()` 只关闭本进程的句柄，避免用 `LOCK_UN` 提前解除全服务共用的锁。`waitForRelease($timeout)` 通过 `isOccupied()` 只读轮询，观察到锁已释放时返回 `true`，超时返回 `false`。无法打开或探测锁文件时抛出异常。等待期间不创建锁文件，也不临时取得独占锁。
 
-Core 在 `createServer()` 时取锁，装配成功后将同一个 `RuntimeInstance` 交给 ServerManager。正常退出时，用户追加的 `onShutdown` 仍在锁内执行，随后 Swoole 清理 PID 文件。`ServerManager::start()` 在 `finally` 中关闭句柄，事件绑定或启动抛出异常时也会释放。应用用 `set()` 接管启动或退出事件时自行负责相应的描述文件操作，锁的释放时机保持不变。
+Core 在 `createServer()` 取得独占锁后立即调用 `clearPreviousDescription()`，删除残留的运行描述，无需解析旧 JSON。删除失败时中止启动并释放锁。单独调用 `acquire()`、重复启动取锁失败或管理命令等待锁释放均不删除描述。新实例从清理旧描述到 `onStart` 发布新描述期间，依赖该文件的命令应报告运行信息不可用。
+
+装配成功后，Core 将同一个 `RuntimeInstance` 交给 ServerManager。正常退出时，用户追加的 `onShutdown` 仍在锁内执行，随后 Swoole 清理 PID 文件。`ServerManager::start()` 在 `finally` 中关闭句柄，事件绑定或启动抛出异常时也会释放。应用用 `set()` 接管启动或退出事件时自行负责相应的描述文件操作，锁的释放时机保持不变。
 
 **强杀后，只要最后一个持锁句柄关闭，就能再次启动。** 系统会回收已退出进程的句柄。残留的锁文件、JSON 和 PID 文件可保留排查，直接执行 `server start` 即可重新取锁并发布新描述。若仍有子进程持锁，新实例会被拒绝。
 
@@ -220,15 +232,14 @@ Core 在 `createServer()` 时取锁，装配成功后将同一个 `RuntimeInstan
 ```json
 {
   "runId": "c26dc715f5e34ed3af94ac98b2d47180",
-  "protocolVersion": 2,
+  "protocolVersion": 3,
   "masterPid": 18342,
   "pidFile": "/data/demo/custom.pid",
-  "socketPath": "/data/demo/EasySwoole.dev.Bridge.sock",
-  "maxPacketSize": 4194304
+  "socketPath": "/data/demo/EasySwoole.dev.Bridge.sock"
 }
 ```
 
-`runId` 标识一次完整启动，子进程换代保持不变。`protocolVersion` 和 `maxPacketSize` 约束 [Bridge 通信](#帧格式与回复)。本地控制使用 `pidFile`，Bridge 客户端使用 `socketPath`。描述文件的存在本身不能证明服务存活或管理进程已经就绪。
+`runId` 标识一次完整启动，子进程换代保持不变。`protocolVersion` 标识 [Bridge 通信](#帧格式与回复)。本地控制使用 `pidFile`，Bridge 客户端使用 `socketPath`。描述文件的存在本身不能证明服务存活或管理进程已经就绪。
 
 `masterPid` 记录执行 `onStart` 的进程，供诊断使用。BASE 模式下 `onStart` 可能在 Worker 0 执行，`onShutdown` 在 manager 执行，PID 文件也可能指向 manager。因此清理只比较 `runId`，普通控制只使用 PID 文件里的值。
 
@@ -249,7 +260,7 @@ Core 在 `createServer()` 时取锁，装配成功后将同一个 `RuntimeInstan
 应用在 `mainServerCreate()` 中调用 `ProcessRegistry::getInstance()->addProcess($process)`。事件返回后，Core 的 `extraHandler()` 按下列顺序装配。
 
 1. Task 和 Crontab 分别调用 `attachRegistry($registry)`，创建内部进程并登记。无 Job 时 Crontab 跳过登记。
-2. `BaseService` 注册内置动作，Core 创建 `BridgeProcess` 并将它加入同一个注册器。
+2. Core 调用 `Bridge::getInstance()->attachRegistry($registry, $instance)`。门面注册 `BaseService`，由 Bridge 组件登记进程，返回实际监听路径供 Core 发布。
 3. `attachToServer($server)` 一次挂载所有自定义进程，此后关闭自定义定义登记。原生 Worker 仍可在启动时调用 `registerCurrent()`。
 
 组件成功接入后禁止重复登记。若中途抛出异常，已加入的部分定义可能仍在内存中。框架终止本次启动，修正后用新进程启动。独立使用组件时，由宿主传入普通注册器，再选择挂载到 Server 或使用 `ProcessSupervisor`。
@@ -272,6 +283,7 @@ Reporter 和定时器 ID 是回调共享的局部变量，每个 Worker 独立�
 | --- | --- |
 | `processId`、`generation`、`pid`、`parentPid` | 逻辑 ID、代次、当前 PID 和父 PID。每个 ID 只保留最新代次 |
 | `processName`、`processGroup` | 展示名称和分组。Task 使用 Worker 名称作为 ID，Crontab 的 ID 在父进程生成，应读取实际记录 |
+| `component` | `processInfo` 根据登记的进程对象类型补充。Task Worker 为 `task`，Crontab Scheduler 和各类 Crontab Worker 为 `crontab`，其余为 `null` |
 | `registeredAt`、`shutdownAt`、`lastHeartbeatAt`、`maxHeartbeatDelayAt` | 毫秒时间戳 |
 | `lastHeartbeatDelayMs`、`maxHeartbeatDelayMs` | 超出采样间隔的最近和最大延迟，单位为毫秒 |
 | `memoryUsage`、`memoryPeakUsage` | 字节 |
@@ -279,7 +291,9 @@ Reporter 和定时器 ID 是回调共享的局部变量，每个 Worker 独立�
 
 `process show` 对尚未采样的值显示 `-`。心跳延迟反映事件循环的调度情况，可用于发现同步阻塞。`shutdownAt` 只表示 Reporter 已上报关闭，Task 此时仍可能在处理剩余任务。
 
-对已选目标执行 `process kill` 时，Bridge 先用 `runId` 核对服务实例，再按 `processId` 查询记录，逐项核对 `generation` 和 `pid`。确认期间如果 Worker 已换代，旧目标会被拒绝。
+[ProcessCommand](src/Internal/Command/DefaultCommand/ProcessCommand.php) 通过 `processInfo` 读取进程快照。显式指定筛选条件时直接处理该快照。交互确认后，CLI 使用原 `runId` 再查一次，按 `processId` 逐项核对 `generation` 和 `pid`。任一目标缺失或已换代，整批取消。核对与系统调用之间仍可能发生进程退出或 PID 复用。
+
+[ProcessControlService](src/Internal/Command/ProcessControlService.php) 封装本机 PID 探测与信号发送，无需 Bridge 或 Console。批量终止先检查全部目标 PID，再按 PID 去重，分别记录发送结果。默认发送 `SIGTERM`，`--force` 发送 `SIGKILL`。选中 Bridge 时，CLI 已收到完整快照，可以直接发送信号。[ServerControlService](src/Internal/Command/ServerControlService.php) 复用同一套系统调用，自行处理 PID 文件、服务停止顺序和等待。
 
 ## 命令与服务控制
 
@@ -291,19 +305,19 @@ Reporter 和定时器 ID 是回调共享的局部变量，每个 Worker 独立�
 | --- | --- | --- |
 | `install` | `--with-examples` | [安装项目文件](#项目入口和安装) |
 | `server start` | `--d` | 加载应用并启动 |
-| `server stop` | `--force`、`--timeout` | 普通停止等待 PID 文件指定的进程退出，强杀只报告逐 PID 结果 |
+| `server stop` | `--force`、`--timeout` | 普通停止等待受控 PID 退出和实例锁释放，强杀只报告逐 PID 结果 |
 | `server restart` | `--d`、`--force`、`--timeout` | 等旧实例释放占用锁后启动，默认守护运行 |
 | `server reload` | 无 | 只重载原生 Worker |
 | `server status` | `--watch` | 查询运行环境和 Swoole 统计 |
 | `process show` | `--watch` | 按组展示 Registry 的运行记录 |
-| `process kill` | `--pid`、`--group`、`--name`、`--force` | 选择已登记目标，请 Bridge 核对并发送信号 |
+| `process kill` | `--pid`、`--group`、`--name`、`--force` | CLI 选择已登记目标并在本机发送信号 |
 | `task show` | `--watch` | 查询接单状态、运行数、本代计数及启动时间 |
-| `task reload` | `--force`、`--rolling`、`--timeout` | 批量发送信号或[逐个重启](#task-投递与重载) |
+| `task reload` | `--force` | CLI 向已登记的 [Task Worker](#task-投递与重载) 批量发送信号 |
 | `crontab show` | `--watch` | 查看规则、暂停状态、次数、执行时间和错误 |
 | `crontab stop`、`resume`、`runJobNow` | `--taskName` | 指定任务或交互选择 |
 | `crontab stopAll`、`resumeAll` | 无 | 暂停或恢复全部调度 |
 | `crontab setCrontabRule` | `--taskName`、`--taskRule` 均必填且非空 | 由组件校验并更新规则 |
-| `crontab reload` | `--force` | 重启 Crontab 进程组 |
+| `crontab reload` | `--force` | CLI 向已登记的 Crontab 进程发送信号 |
 | `http check` | 无 | 检查声明，不生成文件 |
 | `http build-doc` | `--output` | 先检查，再[生成 HTML](#声明检查与文档生成) |
 
@@ -349,12 +363,20 @@ Reporter 和定时器 ID 是回调共享的局部变量，每个 Worker 独立�
 
 占用检查可排除旧实例完全退出后遗留的 PID。若仍有进程继承锁句柄，或检查后目标发生变化，单凭文件锁无法确认进程身份。
 
-- `server stop` 发送 `SIGTERM` 并等待目标进程退出。进程已不存在时返回错误，CLI 保留 PID 文件。
+- `server stop` 发送 `SIGTERM` 前发现目标进程已不存在时返回错误。发送成功后，ServerControlService 等待该 PID 退出，再由 ServerCommand 调用 `RuntimeInstance::waitForRelease()` 等待实例锁释放。两项均满足才返回成功。CLI 不修改 PID 文件。
 - `server reload` 发送 `SIGUSR1`，只重载原生 Worker。Task、Crontab 各自有重载命令，父进程配置变更需要完整重启。
 
-普通 `stop` 或 `restart` 等待 PID 退出超时时，CLI 提示服务可能仍在关闭，并给出依赖 Bridge 的 `server stop --force` 命令。仅在用户显式指定 `--mode` 时附上该参数。超时不会自动触发强杀或启动新实例。
+普通 `stop` 和 `restart` 使用同一停止流程，PID 等待和实例锁等待共用一次超时预算。超时返回退出码 1，不会自动强杀或启动新实例。
 
-本地控制和 Task 滚动等待使用 `posix_kill($pid, 0)` 检查进程，失败立即读取 `posix_get_last_error()`。只有 `ESRCH` 表示不存在。`EPERM` 表示存在但无权发信号，其他错误直接报告。
+| 超时阶段 | CLI 提示 |
+| --- | --- |
+| PID 仍存在 | 提示服务可能仍在关闭，给出依赖 Bridge 的 `server stop --force` 命令。仅在用户显式指定 `--mode` 时附上该参数 |
+| PID 已退出，实例锁仍被占用 | 提示可能仍有进程未退出，给出带实际锁文件路径的 `lsof` 命令 |
+| 强制重启发送快照信号后，实例锁仍被占用 | 提示锁仍被占用并给出相同的排查命令，不声称目标进程已退出 |
+
+框架只展示排查命令，不依赖或执行 `lsof`。它列出打开锁文件的进程，其中可能包含未持锁的进程。框架不据此发送信号。子进程也可能主动关闭句柄或在 exec 时释放句柄，因此锁释放不保证所有子进程都已退出。
+
+普通 `server stop` 和 `server reload` 使用 `posix_kill($pid, 0)` 检查进程，失败立即读取 `posix_get_last_error()`。只有 `ESRCH` 表示不存在。`EPERM` 表示存在但无权发信号，其他错误直接报告。
 
 ### 快照强杀
 
@@ -386,12 +408,13 @@ Reporter 和定时器 ID 是回调共享的局部变量，每个 Worker 独立�
 ### 完整重启
 
 ```text
-命令中间件执行 initialize(mode) → 定位旧实例 → 普通停止或快照强杀
-→ 等待实例锁可获取 → 释放临时句柄
-→ 复用当前应用配置 → createServer() 重新取锁 → start()
+命令中间件执行 initialize(mode) → 定位旧实例
+    普通重启 → 发送 SIGTERM → 等待受控 PID 退出
+    强制重启 → 取得 Bridge 快照 → 按快照发送 SIGKILL
+→ 只读等待实例锁释放 → 复用当前应用配置 → createServer() 正式取锁 → start()
 ```
 
-`server restart` 默认使用 `dev`，其他模式需显式传入，如 `--mode=produce`。`stop` 和 `restart` 的 `--timeout` 默认 15 秒，接受大于零的有限秒数，支持小数。重启时，停止阶段和等待旧实例锁释放共用一个 `Deadline`，应用初始化和新服务启动均不占用这段预算。
+`server restart` 默认使用 `dev`，其他模式需显式传入，如 `--mode=produce`。`stop` 和 `restart` 的 `--timeout` 默认 15 秒，接受大于零的有限秒数，支持小数。普通重启复用完整的普通停止流程，成功后直接进入启动流程。强制重启在快照强杀成功后，用剩余预算等待实例锁释放。应用初始化和新服务启动均不占用这段预算。
 
 初始化失败时，旧实例保持运行。运行描述缺失、普通停止缺少 PID 文件、快照失败、部分信号发送失败或等待超时，都会终止重启。旧实例退出后，若创建新服务或 `mainServerCreate()` 失败，异常直接返回，旧实例不会自动恢复。并行运维由调用方协调。
 
@@ -399,29 +422,15 @@ Reporter 和定时器 ID 是回调共享的局部变量，每个 Worker 独立�
 
 [TaskManager](src/Ability/TaskManager.php) 和 [Crontab](src/Ability/Crontab.php) 继承组件实现并提供 `getInstance()`。两者统一设置 `EASYSWOOLE_TEMP_DIR`、`{SERVER_NAME}.{mode}` 和转交给 Trigger 的异常回调。Task 还读取 `MAIN_SERVER.TASK`。
 
-在 `initialize()` 中可修改 `MAIN_SERVER.TASK` 配置。两个组件的构造函数都依赖最终目录常量，所以项目在 `mainServerCreate()` 中首次获取组件实例，设置回调、登记允许投递的 Task 或注册 Job。父进程在 fork 前准备共享表和 Task ID 计数器，Core 负责[最终挂载](#全局-registry-与组件装配)。管理命令只调用 Bridge。
+在 `initialize()` 中可修改 `MAIN_SERVER.TASK` 配置。两个组件的构造函数都依赖最终目录常量，所以项目在 `mainServerCreate()` 中首次获取组件实例，设置回调、登记允许投递的 Task 或注册 Job。父进程在 fork 前准备共享表和 Task ID 计数器，Core 负责[最终挂载](#全局-registry-与组件装配)。CLI 从 Bridge 获取数据，无需创建组件共享表。
 
 ### Task 投递与重载
 
-业务调用 `sync()`、`async()` 直接进入 Task 组件。`task show` 通过 Bridge 读取 `status()`，以 Worker 索引展示 `pid`、`startUpTime`、`accepting`、`running`、`success` 和 `fail`。成功与失败次数只统计当前这一代，换代后重新计算。
+业务调用 `sync()`、`async()` 直接进入 Task 组件。`task show` 通过 Bridge 的 `taskStatus` 查询。Bridge 原样返回 `TaskManager::status()`，保留 Worker 索引和组件字段，不读取 Registry。CLI 展示 `pid`、`startUpTime`、`accepting`、`running`、`success` 和 `fail`。成功与失败次数只统计当前这一代，换代后重新计算。需要 `processId` 或 `generation` 时查询 `processInfo`。
 
-[TaskCommand](src/Internal/Command/DefaultCommand/TaskCommand.php) 根据操作选择不同的完成条件。
+[TaskCommand](src/Internal/Command/DefaultCommand/TaskCommand.php) 与 Crontab 命令共用 [reloadComponent()](src/Internal/Command/DefaultCommand/ControlsProcesses.php)。`task reload` 只查询一次 `processInfo`，选取所有 `component=task` 的登记进程，包括尚未接单的 Worker。没有匹配进程时命令返回失败。
 
-| 命令 | 运行侧 | CLI 何时继续 |
-| --- | --- | --- |
-| `task reload` | 按 Task 进程组筛选当前记录，逐项核对后发信号 | 收到逐项发送结果后返回 |
-| `task reload --rolling` | 按索引定位单个 Worker，核对组、代次和 PID 后发信号 | 旧 PID 消失，且同一索引出现代次更高、PID 不同、已接单的 Worker |
-
-两种方式默认发送 `SIGTERM`。`--force` 使用 `SIGKILL`，可能中断运行中的任务。运行侧依据 Registry 确认信号目标，接单状态只用于 CLI 判断滚动进度。底层进程和宿主负责退出与拉起。
-
-CLI 按 Worker 索引逐个执行滚动重启。
-
-1. 查询 `taskStatus`，保存服务 `runId` 和各 Worker 的 PID、代次，按索引排序。列表为空直接失败。
-2. 向 `taskReload` 提交当前目标及 `expectedRunId`，随后轮询同一实例的 `taskStatus`。
-3. 满足表中完成条件后记录旧 PID、新 PID 与信号，再处理下一个 Worker。单 Worker 部署可能暂时无法接单。
-4. 请求失败或超时就返回已完成项。中断交给 Command 处理，后续步骤停止，已发送的信号仍生效。
-
-显式 `--timeout` 只与 `--rolling` 一起使用。每个 Worker 默认有 30 秒，发送、查询与等待共用一次 `Deadline`。
+CLI 默认发送 `SIGTERM`，指定 `--force` 时发送 `SIGKILL`。命令逐项报告发送结果后返回，不轮询 Task 状态，也不等待旧进程退出或新进程接单。宿主负责重新拉起进程。批量重载期间可能暂时没有可接单的 Worker，强制重载还可能中断正在执行的任务。
 
 ### Crontab 调度与立即执行
 
@@ -434,151 +443,139 @@ CLI 按 Worker 索引逐个执行滚动重启。
 | `stopAll`、`resumeAll` | `stopAllCrontabRule`、`resumeAllCrontabRule` | `stopAll()`、`resumeAll()` |
 | `setCrontabRule` | `setCrontabRule` | `resetJobRule()` 负责校验表达式和更新规则 |
 | `runJobNow` | `runCrontabJobNow` | `rightNow()` 等待本次 Job 执行回复 |
-| `reload` | `crontabReload` | 按 Registry 中的 Crontab 分组发信号 |
+| `reload` | `processInfo` | CLI 选择 `component=crontab` 的进程并在本机发送信号 |
 
 暂停只影响后续调度。正在执行的 Job 会继续运行，用户仍能手动执行。Scheduler 换代沿用同一服务共享表中的暂停状态、动态规则、次数及错误记录。完整服务重启重新准备共享资源。
 
-#### 单项与多选共用 targets
+#### 单项调用与交互多选
 
-[CrontabCommand](src/Internal/Command/DefaultCommand/CrontabCommand.php) 调用 `stopCrontabRule`、`resumeCrontabRule`、`runCrontabJobNow` 时统一提交非空的 `targets` 列表。直接调用这三个 Bridge 动作的代码也需使用该格式。原来的顶层 `taskName`、`taskNames` 和 `expected` 参数已移除。
-
-- 显式传入 `--taskName=demo` 时直接提交 `['targets' => [['taskName' => 'demo']]]`，无需查询任务列表。
-- 交互选择时先查询 `crontabInfo`。确认后一次提交所有目标，即使只选中一项，也携带快照的 `runId` 和该项的 `expected`。
+[CrontabCommand](src/Internal/Command/DefaultCommand/CrontabCommand.php) 调用 `stopCrontabRule`、`resumeCrontabRule`、`runCrontabJobNow` 时，每个请求只带一个 `taskName`。显式指定 `--taskName=demo` 时直接调用。外部工具也使用相同参数。
 
 ```php
 use EasySwoole\EasySwoole\Ability\Bridge;
 
-// 应用初始化后，假设从查询结果中选中了 demo 和 report。
 $client = Bridge::getInstance()->client();
-$snapshot = $client->call('crontabInfo');
-$targets = [];
-foreach (['demo', 'report'] as $name) {
-    $task = $snapshot->data[$name];
-    $targets[] = [
-        'taskName' => $name,
-        'expected' => ['taskRule' => $task['taskRule'], 'isStop' => $task['isStop']],
-    ];
-}
-$reply = $client->call('stopCrontabRule', ['targets' => $targets], expectedRunId: $snapshot->runId);
+$reply = $client->call('stopCrontabRule', ['taskName' => 'demo']);
 ```
 
-服务已换代时，Bridge 拒绝整次请求。[BaseService](src/Internal/Bridge/BaseService.php) 按提交顺序逐项处理。若某个目标带有 `expected`，执行前先比对当前规则和暂停状态。任务已消失、状态不符或执行抛出异常时，该项记为 `error` 并继续处理下一项。
+交互多选由 CLI 编排。
 
-Bridge 和命令的 `data` 均按任务名索引，每项包含 `code` 和 `message`。全部为 `ok` 时整体成功。任一项为 `error` 或 `unknown` 时，Bridge 整体返回 `error`，命令退出码为 1，保留各项原始结果。命令行显式指定任务时直接显示该项消息，交互选择时逐行显示任务名与消息。
+1. 从 `crontabInfo` 获取任务列表。用户确认后，带上原 `runId` 刷新一次快照，比较所选任务的 `taskRule` 和 `isStop`。已消失或状态已变的任务记为 `error` 并跳过。快照比较与实际操作之间没有加锁。
+2. 按选择顺序逐项请求，每次携带相同的 `expectedRunId`。Bridge 只转发单次调用，通过 `code` 和 `message` 返回结果。组件拒绝非法规则或找不到任务时返回 `error`。
+3. 每个 `runJobNow` 请求独享 7 秒预算。组件等待执行回复超时返回 `unknown`，已开始的 Job 可能继续运行。收到明确的单项回复后可以继续下一项。若 Bridge 通信中断或实例更换，CLI 保留已收到的结果并停止提交。任何情况都不自动重发变更。
+4. 命令结果的 `data` 按任务名索引，每项含 `code` 和 `message`。存在 `error` 或 `unknown` 时退出码为 1。显式指定任务时直接显示消息，交互选择时逐行显示任务名和消息。
 
-`stopAllCrontabRule` 和 `resumeAllCrontabRule` 直接操作全部任务。`setCrontabRule` 仍使用单项参数 `taskName` 和 `taskRule`。
-
-`runJobNow` 收到的回复反映 `Job::run()` 的执行结果。组件连接与接收各自有 3 秒等待，CLI 给单项 Bridge 请求 7 秒，多选按目标数累加。超时不会中断已经开始的 Job，结果未知时不自动重试。
+`stopAllCrontabRule` 和 `resumeAllCrontabRule` 各转发一次组件的全量操作。`setCrontabRule` 接收 `taskName` 和 `taskRule`。
 
 ## Bridge 通信与扩展
 
-Bridge 是使用 Process 组件 Unix Socket 能力的本机管理进程。服务启动、Bridge 重启或组件换代时，连接可能失败，状态也可能暂时不完整。管理命令报告本次结果，服务启动无需等待所有管理入口就绪。
+[Ability\Bridge](src/Ability/Bridge.php) 在单例中持有服务端的 `EasySwoole\Bridge\Bridge`。构造时只准备组件和命令容器。`mainServerCreate()` 结束后，框架使用最终的服务名、模式和运行目录配置监听路径，接入 Trigger 并登记内置命令。组件通过同一份 ProcessRegistry 登记进程，进程 ID、名称和组均为 `{SERVER_NAME}.{mode}.Bridge`。服务启动不等待 Bridge 监听就绪。
 
 ```text
-命令或业务代码
-  → BridgeClient.call()       读取描述、连接、发送请求
-  → BridgeProcess.onAccept()  校验协议版本和服务实例
-  → Bridge.dispatch()         按名称调用 BaseService 或项目回调
-  ← BridgeReply               返回业务结果和当前 runId
+框架命令 → Ability\Bridge → BridgeClient → 组件客户端 ─┐
+外部工具 → 读取运行描述 → Unix Socket ───────────────┤
+                                                    ↓
+                                       组件 CommandContainer
+                                       ├─ BaseService 管理动作
+                                       └─ 应用命令
 ```
 
-### 注册自定义动作
+### 注册自定义命令
 
-`register()` 只保存回调，不读取运行目录，也不创建 Socket。组件可以在 `bootstrap.php` 中同时注册 CLI 命令和 Bridge 动作。按模式决定是否提供的动作可在 `EasySwooleEvent::initialize()` 中登记，需要已创建的 Server 时放在 `mainServerCreate()` 中。
-
-下面的动作可以在 `bootstrap.php` 中注册。回调在 Bridge 进程收到请求时执行，此时可以读取最终的运行目录常量。
+原有 `Bridge::register()` 和 `dispatch()` 已移除。应用在 `bootstrap.php`、`initialize()` 或 `mainServerCreate()` 登记实现组件 `CommandInterface` 的命令。命令名按 ASCII 字母忽略大小写，组件允许后注册的同名命令覆盖旧命令。框架保留 `BaseService`，挂载时发现同名命令即报错。
 
 ```php
+use EasySwoole\Bridge\CommandInterface;
+use EasySwoole\Bridge\Package;
 use EasySwoole\EasySwoole\Ability\Bridge;
-use EasySwoole\EasySwoole\Runtime\BridgeReply;
 
-Bridge::getInstance()->register('app.stats', static function (array $arguments): BridgeReply {
-    return BridgeReply::success([
-        'scope' => $arguments['scope'] ?? 'all',
-        'tempDir' => EASYSWOOLE_TEMP_DIR,
-        'time' => time(),
-    ]);
-});
+final class AppStatus implements CommandInterface
+{
+    public function commandName(): string
+    {
+        return 'AppStatus';
+    }
+
+    public function exec(Package $request, Package $responsePackage): void
+    {
+        $responsePackage->args = [
+            'scope' => $request->args['scope'] ?? 'all',
+            'tempDir' => EASYSWOOLE_TEMP_DIR,
+        ];
+    }
+}
+
+Bridge::getInstance()->getCommandContainer()->set(new AppStatus());
 ```
 
-[Bridge](src/Ability/Bridge.php) 保存动作名与回调的映射。Core 在 `extraHandler()` 中调用 [BaseService::register()](src/Internal/Bridge/BaseService.php) 登记内置动作。同名注册抛出 `InvalidArgumentException`，未知动作返回失败。
-
-动作表随 fork 继承，启动后在其他进程新增的动作不会同步。回调在 Bridge 进程执行，连接资源应在执行进程获取。读取 Worker 的私有数据需要应用自行通信。
+命令对象随 fork 继承。在进程内多个协程可同时调用同一对象，请求数据保存在局部变量中，连接资源在执行进程获取。启动后修改父进程容器不会同步到子进程。应用命令自行约定参数、返回值和实例校验。
 
 ### 客户端如何定位服务
 
 | 调用方式 | 所需上下文 | 目标来源 |
-| --- | --- | --- |
+|---|---|---|
 | `Bridge::getInstance()->client()` | 应用已初始化 | `EASYSWOOLE_TEMP_DIR` 和 Core 当前模式 |
 | `Bridge::getInstance()->client('produce')` | 已定义两个根目录 | 独立 Config 仅读取 `produce.php`，不执行应用事件 |
 | `new BridgeClient($tempDir, $mode)` | 已加载 Composer | 调用者直接指定目录和模式 |
 
-框架命令统一使用无参数的 `client()`。显式传入模式只适用于模式文件已能确定目录的场景。如果目录依赖应用动态配置，独立管理脚本可以加载 Composer 后直接传入实际路径和模式。
+[BridgeClient](src/Runtime/BridgeClient.php) 固定目录与模式。每次调用重新读取同一份运行描述中的 `socketPath` 和 `runId`，为本次操作单独创建组件客户端。跨模式调用不修改服务端配置。`--watch` 可跨完整重启找到新实例，也无需逐帧初始化应用。若实际目录依赖初始化事件，请使用无参数入口或直接指定实际目录。
 
 ```php
 use EasySwoole\EasySwoole\Runtime\BridgeClient;
 
-require __DIR__ . '/vendor/autoload.php';
-
 $client = new BridgeClient('/data/my-project-runtime', 'produce');
-$reply = $client->call('app.stats', ['scope' => 'cache']);
+$reply = $client->call('processInfo'); // 框架 BridgeReply
+$package = $client->callCommand('AppStatus', ['scope' => 'cache']); // 组件 Package
 ```
 
-客户端构造后固定目录与模式。`--watch` 的每一帧沿用初始化时确定的目录和模式，不再加载配置或执行初始化事件。每次 `call()` 都重读[运行描述](#运行描述)里的 `socketPath` 和 `runId`，因此同一路径下完整重启后能找到新实例。
+先查询再变更时，把快照的 `runId` 作为 `expectedRunId` 传入 `call()`。服务端按本次启动的标识核对。业务字段放在 `arguments` 内，避免与实例标识和截止时间冲突。
 
-先查询再操作时，将快照的 `runId` 作为 `expectedRunId` 参数传入。若服务已换代，运行侧拒绝这次操作。协议字段与业务 `arguments` 分开，业务也可以使用 `runId`、`timeout` 等同名键。
+### 内置动作与调用方职责
 
-### 内置动作与信号
+[BaseService](src/Internal/Bridge/BaseService.php) 提供运行时数据并转发组件已有的操作接口。命令选择目标、编排调用、发送本地信号和展示结果。组件管理各自的业务状态及生命周期。新增管理命令优先复用查询，只有需要新增运行时数据或转发组件能力时才扩展内置动作。
 
 | 动作 | 行为 |
 | --- | --- |
 | `serverStatus` | 返回 `env` 环境快照与 `runtime` 原生统计 |
 | `serverProcessPids` | 返回[强杀快照](#快照强杀)中的 `masterPid`、`managerPid` 和 `pids`，由 CLI 发送信号 |
-| `processInfo` | 返回 Registry 当前登记的运行记录 |
-| `processTerminate` | 逐项复核已选进程，发送 `SIGTERM` 或 `SIGKILL` |
-| `taskStatus`、`taskReload` | [查询 Task 与重载 Worker](#task-投递与重载) |
+| `processInfo` | 返回 Registry 当前运行记录和组件归属，保留 `processId` 索引 |
+| `taskStatus` | [直接返回 Task 组件状态](#task-投递与重载) |
 | Crontab 相关动作 | [调度操作与立即执行](#crontab-调度与立即执行) |
 
-当 `processTerminate` 选中 Bridge 自身时，先回复 `termination accepted`。完整写出回复后，`BaseService::afterReply()` 再核对代次和 PID，向自身发送信号。写出失败则跳过此步骤。自定义动作返回的 `deferred`、`pid` 等字段只作为业务数据传递。
+外部运维工具和 CLI 使用相同的查询接口。涉及进程控制时，调用方必须能在相同 PID 命名空间中访问目标，并有发送信号的权限。Socket 访问权限只允许调用已注册的命令。框架内置服务不接收进程终止、退出确认或组件重载请求。
 
 ### 帧格式与回复
 
-[Protocol](src/Internal/Bridge/Protocol.php) 使用第 2 版协议。收发双方都以数组作为完整消息，先序列化，再按负载的字节数写入四字节网络序长度头。
+管理协议第 3 版使用 `easyswoole/bridge:^3.0.1` 的标准帧。第 2 版使用 PHP 序列化，两端不兼容。升级前先用旧版本停止服务，升级后重新启动。原 `BRIDGE.maxPacketSize` 和运行描述中的包长字段已移除。组件校验 Socket 路径最长 103 字节，按块收取正文，JSON 编解码仍需要完整数据。
 
-```php
-$payload = serialize($data);
-$packet = pack('N', strlen($payload)) . $payload;
+外部运维工具读取 `TEMP_DIR/.easyswoole/{mode}.json`，核对 `protocolVersion` 为 3，连接其中的 `socketPath`。每个连接传输一次请求与回复。双向都是四字节无符号大端整数 N 加 N 字节 UTF-8 JSON，长度不包含头。循环读写直到收齐帧，设置有限超时。通过目录和 Socket 权限限制管理访问，`runId` 只区分实例，不能用于身份认证。
+
+下面的查询使用运行描述中的实例标识。
+
+```json
+{"command":"BaseService","args":{"runId":"c26dc715f5e34ed3af94ac98b2d47180","action":"processInfo","arguments":{}}}
 ```
 
-| 数据 | 字段与限制 |
-| --- | --- |
-| 请求 | `version`、`runId`、`action`、`arguments`、`timeout` |
-| 回复 | `code`、`message`、`data`、`runId`。服务端填入当前实例标识 |
-| 长度 | `BRIDGE.maxPacketSize` 必须为正整数，默认 4 MiB，只计算序列化负载 |
-| Socket | 完整路径最多 100 字节，父进程构造 BridgeProcess 时检查路径及大小配置 |
+当登记表为空时，回复示例如下。
 
-接收端先读满并校验长度，再读满负载。`unserialize($payload, ['allowed_classes' => false])` 禁止还原业务类。解码失败或顶层非数组时抛出 `UnexpectedValueException`。运行描述仍用 JSON，读取时拒绝旧协议版本。Bridge 与 Task 分别维护各自的协议实现。
+```json
+{"status":"SUCCESS","msg":null,"args":{"runId":"c26dc715f5e34ed3af94ac98b2d47180","code":"ok","message":null,"data":[]}}
+```
 
-[BridgeReply](src/Runtime/BridgeReply.php) 的构造器、`success()` 和 `failure()` 将业务 `data` 声明为 `array|string|null`。其中 `null` 仅表示无业务数据。数组可以包含普通标量、二进制字符串和嵌套数组。调用方避免传入对象、资源或闭包，协议层不做递归转换。
+先检查组件 `status`。只有 `SUCCESS` 表示命令完成分发，再检查 `args.runId` 与 `args.code`。业务结果为 `ok`、`error` 或 `unknown`。框架将 `args` 转为 [BridgeReply](src/Runtime/BridgeReply.php)，`data` 接受数组、字符串或 `null`。只有命令层构造 `CommandResult` 并决定退出码和展示格式。
 
-`ServerCommand` 启动服务时和 `BaseService` 处理 `serverStatus` 时，各自调用 [Environment::snapshot()](src/Internal/Environment.php) 读取当前配置、运行模式、版本和目录。Core 和 Bridge 均无需加载命令展示类。
-
-以 `package_eof` 为例，Bridge 保留原始字节 `"\xAA\x55"`，命令展示为 `0xAA55`。快照只在 `MAIN_SERVER.SETTING` 的副本中将直接配置的闭包（如 `dispatch_func`）描述为 `Closure`，原配置仍持有回调。
+`serverStatus` 和服务启动共用 [Environment::snapshot()](src/Internal/Environment.php)。快照把直接配置的闭包描述为 `Closure`。分隔符 `package_eof` 的原始字节只在传输时编码，例如 `0xAA55` 以 `{"base64":"qlU="}` 传输，PHP 管理客户端恢复原值。其他二进制数据由自定义命令约定编码。
 
 ### 超时与错误
 
-[BridgeClient](src/Runtime/BridgeClient.php) 复用当前协程，必要时创建协程调度器。单次请求默认 3 秒，读取运行描述、调度、连接、收发共用 [Deadline](src/Internal/Deadline.php)。它以单调时钟保存截止时间，`remaining()` 在时间耗尽时抛出异常。
+`BridgeClient` 复用当前协程，必要时创建调度器。读取描述、调度和组件调用共用一次单调时钟预算，默认 3 秒。请求可在 `args.expiresAt` 携带 Unix 秒数形式的绝对截止时间，支持小数。PHP 管理客户端自动填写。服务端在分发前拒绝已过期请求。超时不能撤销已执行的操作。组件独立限制每次读写的时间。
 
-跨进程只传剩余秒数。Bridge 最初给接收请求 10 秒，读到请求中的时限后沿用接收起点计算剩余时间。这个时限约束通信，不能撤销已开始的操作。
-
-| 发生阶段 | 调用者得到的结果 |
-| --- | --- |
-| 定位、连接或完整发送前失败 | 客户端抛出相应异常 |
-| 实例不匹配、动作不存在、回调抛出异常 | 运行侧返回 `code=error` 和原因 |
-| 动作执行并返回 | `ok` 表示成功，`error` 表示失败，`unknown` 表示结果未知。具体完成条件由动作定义 |
-| 请求已发出，回复超时、断连或无法解析 | 客户端报告结果未知，不自动重发，也不改走本地信号 |
-
-只有命令层构造 `CommandResult`、决定退出码和终端展示。Bridge 可供独立管理程序直接使用。
+| 情况 | 处理 |
+|---|---|
+| 定位、连接、发送失败或组件找不到命令 | 报告调用错误 |
+| 实例已更换、请求过期、内置动作不存在 | 返回业务失败，不执行操作 |
+| 命令处理抛出异常 | 组件清空响应数据并调用 Trigger。未处理的异常继续外抛，监听等生命周期异常由 Process 组件处理 |
+| 请求发出后断连、响应不可解析或无法确认执行结果 | 报告结果未知，不自动重发或切换到本地信号 |
 
 ## HTTP 请求与响应
 
@@ -603,32 +600,33 @@ HTTP 与 WebSocket 服务的默认 `onRequest` 回调位于 [Core](src/Core.php)
 
 | 顺序 | 操作 | 发生中断时 |
 | --- | --- | --- |
-| 1 | 创建 `Request`、`Response`，读取钩子 | 构造或读取失败只记录异常并返回，跳过后续步骤 |
-| 2 | 调用 `HTTP_GLOBAL_ON_REQUEST` | 返回 `false` 时跳到第 4 步 |
-| 3 | `Dispatcher::dispatch()` | 第 2 或第 3 步抛出的未处理异常交给异常处理器，之后进入第 4 步 |
-| 4 | 调用 `HTTP_GLOBAL_AFTER_REQUEST` | 注册了就执行一次。抛错时处理异常，继续第 5 步 |
-| 5 | 检查响应状态，按需调用 `send()` | 提交失败只记录，不重试或补发 |
+| 1 | 创建 `Request`、`Response`，读取钩子 | 构造或读取失败时用原生响应发送 500 和 `Internal Server Error`，再向 Trigger 上报。跳过所有钩子及后续步骤 |
+| 2 | 调用 `HTTP_GLOBAL_ON_REQUEST` | 返回 `false` 时跳到第 4 步。抛错时进入异常处理，跳过第 3、4 步 |
+| 3 | `Dispatcher::dispatch()` | 异常传出分发器时进入异常处理，跳过第 4 步 |
+| 4 | 调用 `HTTP_GLOBAL_AFTER_REQUEST` | 抛错时进入异常处理，不重复调用 |
+| 5 | 在 `finally` 中检查响应状态，按需调用 `send()` | 提交失败交给 Trigger 上报，不重试或补发 |
 
-Dispatcher 将路由参数写入请求。注解组件处理 `#[OnRequest]`、`onRequest()`、参数绑定和 API 执行。HTTP 控制器负责自身的 `onException()` 和 `afterAction()`。控制器的结束方法和框架的全局结束钩子各自按生命周期执行。
+Dispatcher 将路由参数写入请求。注解组件处理 `#[OnRequest]`、`onRequest()`、参数绑定和 API 执行。HTTP 控制器负责自身的 `onException()` 和 `afterAction()`。如果控制器或分发器已处理异常并正常返回，入口继续执行第 4 步。全局结束钩子属于业务流程，必须释放的资源应由持有者在自己的 `finally` 中清理。
 
 ### 异常与提交
 
-控制器处理完异常后，入口继续使用当前响应。未处理的异常或全局钩子异常进入 `Core::handleHttpException()`。
+第 2 至第 4 步共用一段 `try/catch`。异常传到请求入口时，框架按是否注册 `HTTP_EXCEPTION_HANDLER` 选择一条处理路径。
 
-1. 配置了 `HTTP_EXCEPTION_HANDLER` 时先交给它处理。正常返回则保留它生成的响应。
-2. 处理器自身抛出时，记录处理器异常并仅在本次请求停用它。随后按默认策略处理原始异常。下次请求仍可使用缓存的处理器。
-3. 默认策略记录原始异常，调用 `Response::reset()`。成功后才设置 HTTP 500 并写入 `Internal Server Error`。
+- **应用接管时**，入口调用一次 `$exceptionHandler($error, $request, $response)`。应用负责响应内容和异常上报。处理器重抛原异常或抛出新异常时，入口不再调用默认处理或将该异常转交 Trigger。
+- **未注册处理器时**，入口先调用 `Response::reset()`。重置成功才设置 HTTP 500 并写入 `Internal Server Error`。无论能否重置，都将原异常交给 Trigger 上报。这样即使上报失败，可重置的响应也已准备好通用错误内容。
 
-`end()` 标记逻辑结束，`send()` 执行实际提交。发生异常时，框架按响应进度决定可执行的操作。
+`end()` 标记逻辑结束，`send()` 执行实际提交。默认异常处理和最终提交按响应进度执行。
 
 | 响应进度 | 处理方式 |
 | --- | --- |
-| 尚可重置 | 清除原正文、文件及所有业务响应头，包括 Cookie 和 CORS。若结束钩子尚未运行，它可以重新补充所需字段 |
+| 尚可重置，包括已启用分块但尚未写入 | 清除原正文、待发送文件及业务响应头，包括 Cookie 和 CORS，提交通用 500 |
 | 已逻辑结束 | 保留已经准备的内容，提交原响应 |
 | 已开始分块 | 保留已发内容，只结束输出 |
 | 已实际提交或 `detach` | 跳过最终提交 |
 
-入口最多安排一次最终提交，不预检原生 `isWritable()`。`send()` 返回 `false` 或抛出异常时只交给 Trigger 记录，不再次进入用户异常处理器。
+自定义处理器或上报过程中的 Trigger、Logger 抛出异常时，入口仍执行第 5 步，随后异常继续向外传播。异常逃出请求回调可能导致 Worker 退出。自定义处理器若未清理已有响应就抛错，客户端可能收到原状态码、部分正文或待发送文件。需要替换响应时，应用可在处理器中先调用 `reset()` 并检查返回值。
+
+入口最多安排一次最终提交，不预检原生 `isWritable()`。`send()` 返回 `false` 或抛出异常时，入口将这次提交失败单独交给 Trigger 上报，不再调用用户异常处理器。上报本身抛出的异常同样向外传播。
 
 ## HTTP 示例与工具命令
 
@@ -698,12 +696,12 @@ php tests/Integration/run.php
 | 场景 | 重点检查 | 测试入口 |
 | --- | --- | --- |
 | 安装和命令 | 两个入口、工作目录、文件保留、参数错误、延迟构造、真实终端交互 | [安装](tests/Unit/InstallCommandTest.php)、[入口](tests/Unit/CommandBootstrapTest.php)、[初始化](tests/Unit/CommandRuntimeTest.php)、[交互](tests/Unit/CliInteractionTest.php) |
-| 生命周期 | 主服务与附属监听、事件覆盖、原始请求接管、Worker 心跳及定时器清理 | [Core](tests/Unit/CoreTest.php)、[ServerManager](tests/Unit/ServerManagerTest.php)、[事件](tests/Unit/EventRegisterTest.php) |
+| 生命周期 | 模式固定与重复初始化、主服务与附属监听、事件覆盖、原始请求接管、Worker 心跳及定时器清理 | [运行模式](tests/Unit/RuntimeLocationTest.php)、[Core](tests/Unit/CoreTest.php)、[ServerManager](tests/Unit/ServerManagerTest.php)、[事件](tests/Unit/EventRegisterTest.php) |
 | 运行实例 | 动态目录、只读项目、重复启动、跨代清理、PROCESS 与 BASE 模式退出时序 | [定位](tests/Unit/RuntimeLocationTest.php)、[占用与发布](tests/Unit/RuntimeInstanceTest.php)、[真实进程](tests/Integration/run.php) |
-| 服务控制 | 自定义 PID、信号错误、快照失败、部分结果、实例锁等待与超时 | [本地信号](tests/Unit/ServerControlServiceTest.php)、[强制停止](tests/Unit/ServerForceStopTest.php)、[重启](tests/Unit/ServerRestartTest.php) |
-| Bridge | 动作注册、目标换代、发送后超时、分段读写、包长、回复类型、二进制与闭包 | [客户端](tests/Unit/BridgeClientTest.php)、[协议](tests/Unit/ProtocolTest.php)、[回复](tests/Unit/BridgeReplyTest.php)、[内置动作](tests/Unit/BaseServiceTest.php) |
-| 组件管理 | 实时表格翻屏、进程筛选、滚动换代、接单与退出、定时调度操作与立即执行 | [实时视图](tests/Unit/CommandWatchTest.php)、[Process](tests/Unit/ProcessKillTest.php)、[Task](tests/Unit/TaskCommandTest.php)、[Crontab](tests/Unit/CrontabCommandTest.php) |
-| HTTP | 延迟初始化、钩子缓存、异常处理、提交次数、示例路由及文档 | [请求](tests/Unit/CoreTest.php)、[工具](tests/Unit/HttpCommandTest.php)、[联调](tests/Integration/run.php) |
+| 服务控制 | 自定义 PID、信号错误、快照失败、部分结果、实例锁等待与超时 | [进程信号](tests/Unit/ProcessControlServiceTest.php)、[服务控制](tests/Unit/ServerControlServiceTest.php)、[强制停止](tests/Unit/ServerForceStopTest.php)、[重启](tests/Unit/ServerRestartTest.php) |
+| Bridge | 组件装配、实例换代、快照查询、协议互通、二进制与闭包 | [客户端](tests/Unit/BridgeClientTest.php)、[组件装配](tests/Unit/BridgeTest.php)、[回复](tests/Unit/BridgeReplyTest.php)、[内置动作](tests/Unit/BaseServiceTest.php) |
+| 组件管理 | 实时表格翻屏、进程筛选、批量重载、接单与退出、定时调度操作与立即执行 | [实时视图](tests/Unit/CommandWatchTest.php)、[Process](tests/Unit/ProcessKillTest.php)、[Task](tests/Unit/TaskCommandTest.php)、[Crontab](tests/Unit/CrontabCommandTest.php) |
+| HTTP | 延迟初始化、钩子缓存与中断、异常外抛、默认 500、提交次数、示例路由及文档 | [请求](tests/Unit/CoreTest.php)、[工具](tests/Unit/HttpCommandTest.php)、[联调](tests/Integration/run.php) |
 | 日志与输出 | 异常链、文件锁、终端颜色与重定向、数字 UID、中文与二进制展示 | [Trigger](tests/Unit/DefaultTriggerTest.php)、[Logger](tests/Unit/DefaultLoggerTest.php)、[状态](tests/Unit/ServerStatusTest.php) |
 
 ### 已记录的验证结果
@@ -718,6 +716,11 @@ php tests/Integration/run.php
 | 同一本机环境，独立临时项目 | PROCESS 和 BASE 下保留强杀现场后直接启动，以及 `server restart --force` | 两种模式均更新 `runId`，7 个业务进程重新登记，HTTP 返回 200 |
 | Linux ARM64 Docker，PHP 8.4.29、Swoole 6.2.4 | 默认用户与 `user=www-data` 下强制停止、锁释放与再次启动，Bridge 同步阻塞 | 已验证快照目标退出，查询失败时未退回单杀 master |
 | macOS 与上述 Linux 环境 | 真实 TCP 服务使用二进制 `package_eof` 和闭包 `dispatch_func` | 收发正常，原始字节保留，CLI 显示 `0xAA55` 和 `Closure` |
+| macOS，PHP 8.5.11、Swoole 6.2.2、HTTP 4.0.2、Command 3.1.1 | HTTP 异常处理、运行模式和实例启停调整后的完整单元回归与五种真实进程场景 | 496 个测试、2899 个断言和 237 项真实进程检查通过 |
+| 同一本机环境，独立临时项目 | 父进程先退出，子进程继承锁。另在新服务取锁后、发布运行描述前用信号替身验证重载 | 子进程释放锁后普通停止成功，持续持锁时超时失败。发布新描述前未向旧 PID 发起信号调用 |
+| 同一本机环境，临时项目同时运行 `dev` 和 `0` | 分别查询实例并检查 PID、实例锁和应用日志 | 两个模式分别命中对应实例。缺少 `00.php` 时查询 `00` 返回退出码 1 |
+| macOS，PHP 8.5.11、Swoole 6.2.2 | Bridge 3.x 接入和命令职责调整后的完整回归，含 CLI 终止 Bridge、Task 重载、Crontab 换代与单项操作 | 481 个测试、2948 个断言和 252 项真实进程检查通过 |
+| macOS，PHP 8.5.11、Swoole 6.2.2 | Task 重载简化后的完整回归，覆盖单次快照、普通与强制重载、旧参数拒绝和组件状态直接转发 | 478 个测试、2914 个断言和 252 项真实进程检查通过 |
 
 ### 发布前验收范围
 

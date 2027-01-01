@@ -4,112 +4,78 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Test\Unit;
 
+use EasySwoole\Bridge\CommandInterface;
+use EasySwoole\Bridge\Package;
+use EasySwoole\EasySwoole\Ability\Bridge;
+use EasySwoole\EasySwoole\Ability\ProcessRegistry;
 use EasySwoole\EasySwoole\Config;
 use EasySwoole\EasySwoole\Core;
-use EasySwoole\EasySwoole\Runtime\BridgeReply;
-use EasySwoole\EasySwoole\Ability\Bridge;
-use EasySwoole\EasySwoole\Internal\Bridge\{BaseService, BridgeProcess};
+use EasySwoole\EasySwoole\Internal\Bridge\BaseService;
 use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
+use EasySwoole\EasySwoole\ServerManager;
 use EasySwoole\EasySwoole\Test\Support\FilesystemTestCase;
 use InvalidArgumentException;
-use PHPUnit\Framework\Attributes\DataProvider;
+use LogicException;
 use PHPUnit\Framework\Attributes\{RunTestsInSeparateProcesses, PreserveGlobalState};
 
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
 final class BridgeTest extends FilesystemTestCase
 {
-    protected function setUp(): void
+    private function command(string $name): CommandInterface
     {
-        parent::setUp();
-        $this->createProjectRoots();
-        Config::getInstance()->load(['SERVER_NAME' => 'CustomApp']);
+        return new class($name) implements CommandInterface {
+            public function __construct(private string $name) {}
+            public function commandName(): string { return $this->name; }
+            public function exec(Package $request, Package $responsePackage): void {}
+        };
     }
 
-    public function testSingletonRegistrationDoesNotInitializeCoreOrCreateProcessResources(): void
+    public function testBootstrapRegistrationDoesNotInitializeCoreOrProcessResources(): void
     {
-        $bridge = Bridge::getInstance();
-        $calls = 0;
-        $bridge->register('app.stats', static function (array $arguments) use (&$calls): BridgeReply {
-            $calls++;
-            return BridgeReply::success($arguments);
-        });
-        self::assertSame($bridge, Bridge::getInstance());
-        self::assertSame(0, $calls);
+        $command = $this->command('app.stats');
+        Bridge::getInstance()->getCommandContainer()->set($command);
+        self::assertSame($command, Bridge::getInstance()->getCommandContainer()->get('APP.STATS'));
         self::assertFalse(class_exists(Core::class, false));
+        self::assertFalse(class_exists(ProcessRegistry::class, false));
         self::assertFalse(defined('EASYSWOOLE_TEMP_DIR'));
-        self::assertSame(['store' => 'default'], $bridge->dispatch('app.stats', ['store' => 'default'])->data);
-        self::assertSame(1, $calls);
     }
 
-    public function testDuplicateRegistrationFailsAndPreservesOriginalHandler(): void
+    public function testReservedNameCannotSilentlyReplaceAnApplicationCommand(): void
     {
         $bridge = new Bridge();
-        $bridge->register('app.stats', static fn (array $arguments): BridgeReply => BridgeReply::success('original'));
+        $command = $this->command('BASEservice');
+        $bridge->getCommandContainer()->set($command);
         try {
-            $bridge->register('app.stats', static fn (array $arguments): BridgeReply => BridgeReply::success('replacement'));
-            self::fail('同名动作不应覆盖原回调');
-        } catch (InvalidArgumentException $error) {
-            self::assertSame('Bridge action already registered: app.stats', $error->getMessage());
+            $bridge->attachRegistry(new ProcessRegistry(), new RuntimeInstance('/tmp', 'dev'));
+            self::fail('应拒绝同名命令');
+        } catch (LogicException $error) {
+            self::assertStringContainsString('reserved', $error->getMessage());
         }
-        self::assertSame('original', $bridge->dispatch('app.stats')->data);
+        self::assertSame($command, $bridge->getCommandContainer()->get(BaseService::NAME));
     }
 
-    public function testBridgeProcessHasStableRuntimeIdentityAndDefaultPacketSize(): void
+    public function testAssemblyUsesFinalNameAndPublishesRegisteredSocket(): void
     {
+        $this->createProjectRoots();
+        $this->fixture('runtime/EasySwooleEvent.php', '<?php');
         define('EASYSWOOLE_TEMP_DIR', '/tmp');
-        $bridge = new BridgeProcess(new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'produce'), $this->createStub(BaseService::class), new Bridge());
-        self::assertSame('easyswoole.bridge', $bridge->getConfig()->getProcessId());
-        self::assertSame('CustomApp.produce.Bridge', $bridge->getConfig()->getProcessName());
-        self::assertSame('/tmp/CustomApp.produce.Bridge.sock', $bridge->getConfig()->getSocketFile());
-        self::assertSame(4 * 1024 * 1024, $bridge->maxPacketSize);
+        $bridge = new Bridge();
+        Core::getInstance()->runMode('produce');
+        Config::getInstance()->load(['SERVER_NAME' => 'CustomApp']);
+        ServerManager::getInstance()->createSwooleServer(0, EASYSWOOLE_SERVER, '127.0.0.1', [], SWOOLE_BASE);
+        $registry = new ProcessRegistry();
+        $path = $bridge->attachRegistry($registry, new RuntimeInstance('/tmp/', 'produce'));
+        self::assertSame('/tmp/CustomApp.produce.Bridge.sock', $path);
+        self::assertSame($path, $registry->getProcess('CustomApp.produce.Bridge')->getConfig()->getSocketFile());
+        self::assertInstanceOf(BaseService::class, $bridge->getCommandContainer()->get('BaseService'));
     }
 
-    public static function socketPaths(): iterable
+    public function testComponentRejectsOversizedSocketPathBeforeRegistration(): void
     {
-        $length = 100 - strlen('/CustomApp.dev.Bridge.sock') - 1;
-        yield '完整路径恰好 100 字节' => ['/' . str_repeat('a', $length), true];
-        yield '完整路径超过 100 字节' => ['/' . str_repeat('a', $length + 1), false];
-        yield '按 UTF-8 字节数限制' => ['/' . str_repeat('中', 26), false];
-    }
-
-    #[DataProvider('socketPaths')]
-    public function testSocketPathIsValidatedBeforeProcessCreation(string $directory, bool $valid): void
-    {
-        define('EASYSWOOLE_TEMP_DIR', $directory);
-        if (!$valid) {
-            $this->expectException(InvalidArgumentException::class);
-            $this->expectExceptionMessage('Bridge unix socket path must not exceed 100 bytes');
-        }
-        $bridge = new BridgeProcess(new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'dev'), $this->createStub(BaseService::class), new Bridge());
-        self::assertSame(100, strlen($bridge->getConfig()->getSocketFile()));
-    }
-
-    public static function invalidPacketSizes(): iterable
-    {
-        yield '零' => [0];
-        yield '负数' => [-1];
-        yield '数字字符串' => ['4096'];
-        yield '浮点数' => [4096.0];
-        yield '布尔值' => [true];
-        yield '数组' => [[]];
-    }
-
-    #[DataProvider('invalidPacketSizes')]
-    public function testPacketSizeMustBeAPositiveInteger(mixed $value): void
-    {
-        define('EASYSWOOLE_TEMP_DIR', '/tmp');
-        Config::getInstance()->setConf('BRIDGE.maxPacketSize', $value);
+        Config::getInstance()->load(['SERVER_NAME' => 'CustomApp']);
         $this->expectException(InvalidArgumentException::class);
-        $this->expectExceptionMessage('BRIDGE.maxPacketSize must be a positive integer');
-        new BridgeProcess(new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'dev'), $this->createStub(BaseService::class), new Bridge());
-    }
-
-    public function testCustomPositivePacketSizeIsPreserved(): void
-    {
-        define('EASYSWOOLE_TEMP_DIR', '/tmp');
-        Config::getInstance()->setConf('BRIDGE.maxPacketSize', 8192);
-        $bridge = new BridgeProcess(new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'dev'), $this->createStub(BaseService::class), new Bridge());
-        self::assertSame(8192, $bridge->maxPacketSize);
+        $this->expectExceptionMessage('socketFile');
+        (new Bridge())->attachRegistry(new ProcessRegistry(), new RuntimeInstance('/' . str_repeat('中', 40), 'dev'));
     }
 }

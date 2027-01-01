@@ -16,6 +16,7 @@ use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 use EasySwoole\EasySwoole\SysConst;
 use EasySwoole\EasySwoole\Test\Support\FilesystemTestCase;
 use InvalidArgumentException;
+use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -28,6 +29,104 @@ final class RuntimeLocationTest extends FilesystemTestCase
     {
         parent::setUp();
         $this->createProjectRoots();
+    }
+
+    public function testPresetModeIsRetainedAndBecomesReadOnlyOnInitialization(): void
+    {
+        $this->fixture('runtime/0.php', '<?php return [];');
+        $this->fixture('runtime/EasySwooleEvent.php', <<<'PHP'
+            <?php
+            namespace EasySwoole\EasySwoole;
+            class EasySwooleEvent {
+                public static function initialize(): void {}
+            }
+            PHP);
+        Di::getInstance()->set(SysConst::SHUTDOWN_FUNCTION, static function (): void {});
+        $core = Core::getInstance();
+        self::assertSame('dev', $core->runMode());
+        self::assertSame('00', $core->runMode('00'));
+        self::assertSame('0', $core->runMode('0'));
+        $core->initialize();
+        restore_error_handler();
+
+        self::assertSame('0', $core->runMode(null));
+        self::assertSame(EASYSWOOLE_TEMP_DIR . '/0.pid', Config::getInstance()->getConf('MAIN_SERVER.SETTING.pid_file'));
+        self::assertSame(EASYSWOOLE_LOG_DIR . '/0.swoole.log', Config::getInstance()->getConf('MAIN_SERVER.SETTING.log_file'));
+        foreach (['dev', '0'] as $mode) {
+            try {
+                $core->runMode($mode);
+                self::fail('初始化后应拒绝任何模式写入');
+            } catch (LogicException $error) {
+                self::assertSame('Run mode cannot be changed after initialization begins.', $error->getMessage());
+            }
+            self::assertSame('0', $core->runMode());
+        }
+        $this->expectException(LogicException::class);
+        $core->initialize();
+    }
+
+    public static function modeChangeStages(): iterable
+    {
+        yield '加载配置文件' => [true];
+        yield '应用初始化事件' => [false];
+    }
+
+    #[DataProvider('modeChangeStages')]
+    public function testModeIsFixedBeforeLoadingConfigAndStaysFixedOnFailure(bool $duringConfig): void
+    {
+        $this->fixture('runtime/produce.php', $duringConfig ? <<<'PHP'
+            <?php
+            use EasySwoole\EasySwoole\Core;
+            Core::getInstance()->runMode('dev');
+            return [];
+            PHP : '<?php return [];');
+        $this->fixture('runtime/EasySwooleEvent.php', <<<'PHP'
+            <?php
+            namespace EasySwoole\EasySwoole;
+            class EasySwooleEvent {
+                public static bool $called = false;
+                public static function initialize(): void {
+                    self::$called = true;
+                    Core::getInstance()->runMode('dev');
+                }
+            }
+            PHP);
+        $core = Core::getInstance();
+        try {
+            $core->initialize('produce');
+            self::fail('初始化期间不允许切换模式');
+        } catch (LogicException $error) {
+            self::assertSame('Run mode cannot be changed after initialization begins.', $error->getMessage());
+        }
+        self::assertSame(!$duringConfig, EasySwooleEvent::$called);
+        self::assertFalse(defined('EASYSWOOLE_TEMP_DIR'));
+        self::assertSame('produce', $core->runMode());
+        $this->expectException(LogicException::class);
+        $this->expectExceptionMessage('Core initialization has already started.');
+        $core->initialize('dev');
+    }
+
+    public function testSecondRuntimeCommandCannotLoadAnotherMode(): void
+    {
+        $this->fixture('runtime/produce.php', '<?php return [];');
+        $this->fixture('runtime/dev.php', '<?php throw new RuntimeException("Unexpected configuration load");');
+        $this->fixture('runtime/EasySwooleEvent.php', <<<'PHP'
+            <?php
+            namespace EasySwoole\EasySwoole;
+            class EasySwooleEvent {
+                public static function initialize(): void {}
+            }
+            PHP);
+        Di::getInstance()->set(SysConst::SHUTDOWN_FUNCTION, static function (): void {});
+        $runner = new CommandRunner();
+        $first = $runner->dispatch(['server', 'status', '--mode=produce']);
+        restore_error_handler();
+        self::assertSame('runtime information is unavailable for mode produce', $first->message);
+        $second = $runner->dispatch(['server', 'status', '--mode=dev']);
+        self::assertSame(1, $second->exitCode);
+        self::assertSame('Core initialization has already started.', $second->message);
+        self::assertSame('produce', Core::getInstance()->runMode());
+        self::assertSame(0, $runner->dispatch(['server', 'status', '--help'])->exitCode);
     }
 
     public static function invalidModes(): iterable

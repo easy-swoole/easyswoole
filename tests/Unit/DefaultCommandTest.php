@@ -50,13 +50,9 @@ final class DefaultCommandTest extends TestCase
             });
         }
         foreach ([['process', 'kill', '--pid=bad'], ['server', 'start', '--mode'], ['server', 'restart', '--d=invalid'], ['server', 'restart', '--unknown'],
-            ['crontab', 'setCrontabRule'], ['task', 'reload', '--timeout=0'], ['server', 'typo']] as $argv) {
+            ['crontab', 'setCrontabRule'], ['server', 'typo'],
+            ['task', 'reload', '--rolling'], ['task', 'reload', '--timeout=10'], ['task', 'reload', '--rolling', '--force']] as $argv) {
             self::assertSame(2, $app->dispatch($argv)->exitCode, implode(' ', $argv));
-        }
-        foreach ([[], ['--rolling=false']] as $options) {
-            $result = $app->dispatch(['task', 'reload', '--timeout=10', ...$options]);
-            self::assertSame(2, $result->exitCode);
-            self::assertStringContainsString('--timeout requires --rolling', $result->message);
         }
         self::assertSame(0, $app->initializations);
     }
@@ -100,8 +96,8 @@ final class DefaultCommandTest extends TestCase
             [['server', 'stop', '--timeout=60'], 'timeout', 60.0],
             [['server', 'restart', '--timeout=.5'], 'timeout', .5],
             [['process', 'kill', '--pid=9501', '--force=false'], 'pid', 9501],
-            [['task', 'reload', '--rolling', '--timeout=5'], 'rolling', true],
-            [['task', 'reload', '--rolling=true', '--timeout=5'], 'timeout', 5.0],
+            [['task', 'reload', '--mode=produce'], 'mode', 'produce'],
+            [['task', 'reload', '--force'], 'force', true],
             [['crontab', 'setCrontabRule', '--taskName=demo', '--taskRule=* * * * *'], 'taskRule', '* * * * *'],
             [['server', 'status', '--watch'], 'watch', 2.0],
         ] as [$argv, $key, $expected]) {
@@ -121,6 +117,10 @@ final class DefaultCommandTest extends TestCase
         }
         $reload = $app->registry()->definition('server')->actionDefinition('reload');
         self::assertSame(['mode'], array_keys($reload->options()));
+        foreach (['task', 'crontab'] as $command) {
+            $reload = $app->registry()->definition($command)->actionDefinition('reload');
+            self::assertSame(['mode', 'force'], array_keys($reload->options()));
+        }
     }
 
     public function testHelpListsCommandsGroupsAndActionsWithoutInitializationOrLazyFactories(): void

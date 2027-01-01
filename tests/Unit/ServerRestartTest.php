@@ -51,6 +51,7 @@ final class ServerRestartTest extends FilesystemTestCase
     {
         yield '默认 dev 和守护模式覆盖配置中的 false' => [[], 'dev', false, true, 15.0];
         yield '生产模式必须显式指定' => [['--mode=produce'], 'produce', false, true, 15.0];
+        yield '字符串 0 不能回退到 dev' => [['--mode=0'], '0', false, true, 15.0];
         yield '显式前台模式覆盖配置中的 true' => [['--d=false'], 'dev', true, false, 15.0];
         yield '显式增加退出预算' => [['--timeout=60'], 'dev', false, true, 60.0];
     }
@@ -121,7 +122,7 @@ final class ServerRestartTest extends FilesystemTestCase
             self::assertEqualsWithDelta($expectedTimeout, $server->calls[0][1], .5);
             self::assertSame($instance->tempDir, EASYSWOOLE_TEMP_DIR);
             self::assertStringContainsString('server stopped for pid 123; restarting', $console->messages[0]);
-            // 重启等待阶段的临时占用已释放，正常 createServer 仍可重新获取。
+            // 等待阶段只读探测，正常 createServer 仍可获取独占锁。
             $probe = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, $mode);
             $probe->acquire();
             $probe->release();
@@ -183,11 +184,13 @@ final class ServerRestartTest extends FilesystemTestCase
         $instance = new RuntimeInstance(RUNNING_ROOT . '/Temp', 'dev');
         $instance->acquire();
         $instance->publish(['masterPid' => getmypid(), 'pidFile' => $pidFile, 'socketPath' => '/tmp/unused.sock']);
-        $server = new class extends ServerControlService {
+        $server = new class($instance) extends ServerControlService {
             public array $calls = [];
+            public function __construct(private RuntimeInstance $instance) {}
             public function stop(string $pidFile, float $timeout = 15): array
             {
                 $this->calls[] = [$pidFile, $timeout];
+                $this->instance->release();
                 return ['pid' => 123, 'stopped' => true];
             }
         };
@@ -197,14 +200,57 @@ final class ServerRestartTest extends FilesystemTestCase
         try {
             $result = $runner->dispatch(['server', 'stop', ...$options]);
             self::assertSame(0, $result->exitCode);
-            self::assertSame([[$pidFile, $timeout]], $server->calls);
+            self::assertCount(1, $server->calls);
+            self::assertSame($pidFile, $server->calls[0][0]);
+            self::assertEqualsWithDelta($timeout, $server->calls[0][1], .05);
+            self::assertLessThanOrEqual($timeout, $server->calls[0][1]);
             self::assertSame($instance->tempDir, EASYSWOOLE_TEMP_DIR);
         } finally {
             $instance->release();
         }
     }
 
-    public function testRestartDoesNotResetBudgetAfterStoppingMaster(): void
+    #[TestWith(['stop'])]
+    #[TestWith(['restart'])]
+    public function testStopWaitsForLockAfterPidExitAndReportsTimeoutWithoutForce(string $action): void
+    {
+        $mode = "test env's";
+        $this->fixture("runtime/{$mode}.php", '<?php return [];');
+        $pidFile = $this->fixture('runtime/custom.pid', '123');
+        $instance = new RuntimeInstance(RUNNING_ROOT . '/Temp', $mode);
+        $instance->acquire();
+        $instance->publish(['masterPid' => getmypid(), 'pidFile' => $pidFile, 'socketPath' => '/tmp/unused.sock']);
+        $server = new class extends ServerControlService {
+            public array $signals = [];
+            protected function signal(int $pid, int $signal): bool
+            {
+                $this->signals[] = $signal;
+                return count($this->signals) <= 2;
+            }
+            protected function signalError(): int { return 3; }
+        };
+        $runner = new CommandRunner();
+        $registry = $runner->registry();
+        $registry->replace($registry->definition('server'), static fn () => new ServerCommand(server: $server));
+        try {
+            $result = $runner->dispatch(['server', $action, "--mode={$mode}", '--timeout=.03']);
+            self::assertSame(1, $result->exitCode);
+            self::assertSame([0, SIGTERM, 0], $server->signals);
+            self::assertStringContainsString('PID 123 has exited, but the instance lock is still held', $result->message);
+            self::assertStringContainsString('lsof ' . escapeshellarg($instance->lockPath), $result->message);
+            self::assertStringNotContainsString('--force', $result->message);
+            self::assertTrue($instance->isOccupied());
+            self::assertSame($instance->runId, $instance->read()['runId']);
+            self::assertSame('123', file_get_contents($pidFile));
+            self::assertFalse(defined('EASYSWOOLE_RUNNING'));
+        } finally {
+            $instance->release();
+        }
+    }
+
+    #[TestWith(['stop'])]
+    #[TestWith(['restart'])]
+    public function testStopDoesNotResetBudgetAfterPidExit(string $action): void
     {
         $pidFile = $this->fixture('runtime/custom.pid', '123');
         $instance = new RuntimeInstance(RUNNING_ROOT . '/Temp', 'dev');
@@ -229,7 +275,7 @@ final class ServerRestartTest extends FilesystemTestCase
         $registry = $runner->registry();
         $registry->replace($registry->definition('server'), static fn () => new ServerCommand(server: $server));
         try {
-            $result = $runner->dispatch(['server', 'restart', '--timeout=.01']);
+            $result = $runner->dispatch(['server', $action, '--timeout=.01']);
             self::assertSame(1, $result->exitCode);
             self::assertSame('operation timed out', $result->message);
             self::assertGreaterThan(0, $server->budget);
@@ -266,7 +312,7 @@ final class ServerRestartTest extends FilesystemTestCase
                 return true;
             }
             protected function now(): float { return $this->time; }
-            protected function pause(): void { $this->time += 16; }
+            protected function pause(float $seconds): void { $this->time += 16; }
         };
         $runner = new CommandRunner();
         $registry = $runner->registry();

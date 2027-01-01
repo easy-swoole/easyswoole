@@ -23,10 +23,16 @@ final class Deadline
 
     public function remaining(): float
     {
-        $remaining = $this->end - hrtime(true) / 1e9;
+        $remaining = $this->remainingOrZero();
         if ($remaining <= 0) {
             throw new RuntimeException('operation timed out');
         }
         return $remaining;
+    }
+
+    /** 轮询结束时由调用方根据等待的资源给出具体提示。 */
+    public function remainingOrZero(): float
+    {
+        return max(0.0, $this->end - hrtime(true) / 1e9);
     }
 }

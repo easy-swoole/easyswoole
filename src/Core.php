@@ -17,8 +17,6 @@ use EasySwoole\EasySwoole\Ability\ProcessRegistry;
 use EasySwoole\EasySwoole\Ability\TaskManager;
 use EasySwoole\EasySwoole\AbstractInterface\Log\LoggerInterface;
 use EasySwoole\EasySwoole\AbstractInterface\Log\TriggerLocation;
-use EasySwoole\EasySwoole\Internal\Bridge\BaseService;
-use EasySwoole\EasySwoole\Internal\Bridge\BridgeProcess;
 use EasySwoole\EasySwoole\Internal\Environment;
 use EasySwoole\EasySwoole\Internal\Http\Dispatcher;
 use EasySwoole\EasySwoole\Runtime\EventRegister;
@@ -29,6 +27,7 @@ use EasySwoole\Http\Request;
 use EasySwoole\Http\Response;
 use EasySwoole\Process\ProcessReporter;
 use InvalidArgumentException;
+use LogicException;
 use Phar;
 use RuntimeException;
 use Swoole\Http\Request as SwooleRequest;
@@ -64,8 +63,9 @@ class Core
     use Singleton;
 
     protected string $runMode = 'dev';
+    private bool $hasInit = false;
     private ?RuntimeInstance $runtimeInstance = null;
-    private ?BridgeProcess $bridge = null;
+    private string $bridgeSocketPath;
 
     public function __construct()
     {
@@ -90,7 +90,10 @@ class Core
 
     public function runMode(string|null $mode = null): string
     {
-        if (!empty($mode)) {
+        if ($mode !== null) {
+            if ($this->hasInit) {
+                throw new LogicException('Run mode cannot be changed after initialization begins.');
+            }
             $this->runMode = $mode;
         }
         return $this->runMode;
@@ -98,7 +101,12 @@ class Core
 
     public function initialize(string|null $mode = null): static
     {
+        if ($this->hasInit) {
+            throw new LogicException('Core initialization has already started.');
+        }
         $this->runMode($mode);
+        // 加载配置前固定模式。即使初始化失败，也不允许在同一实例上重试。
+        $this->hasInit = true;
         $this->loadEnv();
         EasySwooleEvent::initialize();
         // 应用可以在 initialize 中调整目录，返回后再确定常量和默认文件路径。
@@ -116,9 +124,11 @@ class Core
                 . 'use MAIN_SERVER.TASK.workerNum to configure EasySwoole task processes instead.'
             );
         }
-        $this->runtimeInstance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, $this->runMode);
-        $this->runtimeInstance->acquire();
+        $instance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, $this->runMode);
+        $instance->acquire();
         try {
+            $instance->clearPreviousDescription();
+            $this->runtimeInstance = $instance;
             $manager = ServerManager::getInstance();
             $manager->createSwooleServer(
                 $conf['PORT'], $conf['SERVER_TYPE'], $conf['LISTEN_ADDRESS'], $conf['SETTING'], $conf['RUN_MODEL'], $conf['SOCK_TYPE']
@@ -127,9 +137,9 @@ class Core
             $this->registerDefaultCallBack($conf['SERVER_TYPE']);
             EasySwooleEvent::mainServerCreate($manager->getEventRegister());
             $this->extraHandler();
-            $manager->setRuntimeInstance($this->runtimeInstance);
+            $manager->setRuntimeInstance($instance);
         } catch (Throwable $error) {
-            $this->runtimeInstance->release();
+            $instance->release();
             throw $error;
         }
         return $this;
@@ -247,8 +257,7 @@ class Core
             $this->runtimeInstance->publish([
                 'masterPid' => getmypid(),
                 'pidFile' => Config::getInstance()->getConf('MAIN_SERVER.SETTING.pid_file'),
-                'socketPath' => $this->bridge->getConfig()->getSocketFile(),
-                'maxPacketSize' => $this->bridge->maxPacketSize,
+                'socketPath' => $this->bridgeSocketPath,
             ]);
         });
         $register->add(EventRegister::onManagerStart, function () use ($name): void {
@@ -311,29 +320,36 @@ class Core
                             $di->get(SysConst::HTTP_EXCEPTION_HANDLER),
                         ];
                     }
-                    // 按值取出，异常处理器的停用状态只影响本次请求。
                     [$onRequest, $afterRequest, $exceptionHandler] = $hooks;
                 } catch (Throwable $error) {
+                    // 初始化尚未完成，直接用原生响应结束请求，再上报异常。
+                    $nativeResponse->status(500);
+                    $nativeResponse->end('Internal Server Error');
                     Trigger::getInstance()->throwable($error);
                     return;
                 }
 
+                // 返回 false 只跳过分发。异常则中断后续业务钩子。
                 try {
                     if ($onRequest === null || $onRequest($request, $response) !== false) {
                         Dispatcher::getInstance()->dispatch($request, $response);
                     }
-                } catch (Throwable $error) {
-                    $this->handleHttpException($error, $request, $response, $exceptionHandler);
-                } finally {
-                    // 结束钩子始终在响应提交前执行一次。
-                    try {
-                        if ($afterRequest !== null) {
-                            $afterRequest($request, $response);
-                        }
-                    } catch (Throwable $error) {
-                        $this->handleHttpException($error, $request, $response, $exceptionHandler);
+                    if ($afterRequest !== null) {
+                        $afterRequest($request, $response);
                     }
-
+                } catch (Throwable $error) {
+                    if ($exceptionHandler !== null) {
+                        // 用户接管异常处理，处理器自身抛出的异常继续向外传播。
+                        $exceptionHandler($error, $request, $response);
+                    } else {
+                        // 先准备默认响应，即使上报失败，finally 仍可提交。
+                        if ($response->reset()) {
+                            $response->withStatus(500);
+                            $response->write('Internal Server Error');
+                        }
+                        Trigger::getInstance()->throwable($error);
+                    }
+                } finally {
                     // 已提交或移交的响应不再发送；其余响应只安排一次提交。
                     try {
                         if ($response->isEndResponse() < Response::STATUS_REAL_END && !$response->send()) {
@@ -347,27 +363,6 @@ class Core
         }
     }
 
-    /** 异常策略由框架处理，未发送响应的重置交给 HTTP 组件。 */
-    private function handleHttpException(Throwable $error, Request $request, Response $response, mixed &$handler): void
-    {
-        if ($handler !== null) {
-            try {
-                $handler($error, $request, $response);
-                return;
-            } catch (Throwable $handlerError) {
-                // 仅本次请求停用失败的处理器，后续异常继续使用默认处理。
-                $handler = null;
-                Trigger::getInstance()->throwable($handlerError);
-            }
-        }
-        Trigger::getInstance()->throwable($error);
-        // reset 会清除旧正文、文件和响应头；逻辑结束或已开始发送时保留原响应。
-        if ($response->reset()) {
-            $response->withStatus(500);
-            $response->write('Internal Server Error');
-        }
-    }
-
     public function loadEnv(): void
     {
         Config::getInstance()->loadMode($this->runMode);
@@ -376,15 +371,9 @@ class Core
     private function extraHandler(): void
     {
         $registry = ProcessRegistry::getInstance();
-        $task = TaskManager::getInstance();
-        $crontab = Crontab::getInstance();
-        $task->attachRegistry($registry);
-        $crontab->attachRegistry($registry);
-        $bridge = Bridge::getInstance();
-        $service = new BaseService($registry, ServerManager::getInstance()->getSwooleServer(), $task, $crontab);
-        $service->register($bridge);
-        $this->bridge = new BridgeProcess($this->runtimeInstance, $service, $bridge);
-        $registry->addProcess($this->bridge);
+        TaskManager::getInstance()->attachRegistry($registry);
+        Crontab::getInstance()->attachRegistry($registry);
+        $this->bridgeSocketPath = Bridge::getInstance()->attachRegistry($registry, $this->runtimeInstance);
         $registry->attachToServer(ServerManager::getInstance()->getSwooleServer());
     }
 

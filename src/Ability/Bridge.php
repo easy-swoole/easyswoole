@@ -4,40 +4,58 @@ declare(strict_types=1);
 
 namespace EasySwoole\EasySwoole\Ability;
 
+use EasySwoole\Bridge\Bridge as ComponentBridge;
+use EasySwoole\Bridge\CommandContainer;
 use EasySwoole\Component\Singleton;
-use EasySwoole\EasySwoole\Core;
 use EasySwoole\EasySwoole\Config;
+use EasySwoole\EasySwoole\Core;
+use EasySwoole\EasySwoole\Internal\Bridge\BaseService;
 use EasySwoole\EasySwoole\Runtime\BridgeClient;
-use EasySwoole\EasySwoole\Runtime\BridgeReply;
-use InvalidArgumentException;
+use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
+use EasySwoole\EasySwoole\ServerManager;
+use EasySwoole\EasySwoole\Trigger;
+use LogicException;
+use Throwable;
 
-/** 启动前登记服务动作；客户端只定位目标，不依赖本地动作注册。 */
-class Bridge
+/** 服务端命令随 fork 继承。客户端独立定位目标，绝不修改监听配置。 */
+final class Bridge
 {
     use Singleton;
 
-    /** @var array<string, callable(array): BridgeReply> */
-    private array $actions = [];
+    private readonly ComponentBridge $server;
 
-    /**
-     * 回调在 Bridge 进程中执行，进程资源应在执行时获取。
-     * @param callable(array): BridgeReply $handler
-     */
-    public function register(string $action, callable $handler): void
+    public function __construct()
     {
-        if (isset($this->actions[$action])) {
-            throw new InvalidArgumentException('Bridge action already registered: ' . $action);
-        }
-        $this->actions[$action] = $handler;
+        // bootstrap 阶段只创建组件及命令容器，此时运行目录尚未确定。
+        $this->server = new ComponentBridge();
     }
 
-    /** 供运行侧分发；回调异常由管理进程转换为失败回复。 */
-    public function dispatch(string $action, array $arguments = []): BridgeReply
+    public function getCommandContainer(): CommandContainer
     {
-        if (!isset($this->actions[$action])) {
-            return BridgeReply::failure('unknown Bridge action: ' . $action);
+        return $this->server->getCommandContainer();
+    }
+
+    /** @internal 主服务创建后登记进程，返回本次实际登记的监听路径供 onStart 发布。 */
+    public function attachRegistry(ProcessRegistry $registry, RuntimeInstance $instance): string
+    {
+        $commands = $this->getCommandContainer();
+        if ($commands->get(BaseService::NAME) !== null) {
+            throw new LogicException('Bridge command BaseService is reserved by EasySwoole');
         }
-        return ($this->actions[$action])($arguments);
+        $name = Config::getInstance()->getConf('SERVER_NAME') . '.' . $instance->mode;
+        $path = rtrim($instance->tempDir, '/') . '/' . $name . '.Bridge.sock';
+        $this->server->getConfig()
+            ->setServerName($name)
+            ->setSocketFile($path)
+            ->setOnException(static function (Throwable $error): void {
+                Trigger::getInstance()->throwable($error);
+            });
+        $commands->set(new BaseService(
+            $registry, ServerManager::getInstance()->getSwooleServer(),
+            TaskManager::getInstance(), Crontab::getInstance(), $instance->runId
+        ));
+        $this->server->attachRegistry($registry);
+        return $path;
     }
 
     /** 无参数时使用初始化后的实际目录；显式模式仅读取该模式配置，不初始化应用。 */

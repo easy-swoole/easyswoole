@@ -6,6 +6,7 @@ namespace EasySwoole\EasySwoole\Test\Unit;
 
 use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 use EasySwoole\EasySwoole\Test\Support\FilesystemTestCase;
+use LogicException;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use RuntimeException;
@@ -48,6 +49,7 @@ final class RuntimeInstanceTest extends FilesystemTestCase
         try {
             $instance->release();
             self::assertTrue($instance->isOccupied(), 'fork 后子进程应继续持锁');
+            self::assertFalse($instance->waitForRelease(.02));
             $child->setTimeout(3);
             $child->write('exec');
             self::assertSame('ready', $child->read());
@@ -89,6 +91,18 @@ final class RuntimeInstanceTest extends FilesystemTestCase
         $next->release();
     }
 
+    public function testWaitingForMissingLockDoesNotCreateIt(): void
+    {
+        $instance = new RuntimeInstance($this->directory, 'dev');
+        try {
+            $this->expectException(RuntimeException::class);
+            $this->expectExceptionMessage('cannot open instance lock');
+            $instance->waitForRelease(.1);
+        } finally {
+            self::assertDirectoryDoesNotExist(dirname($instance->path()));
+        }
+    }
+
     public function testWaitingForAnotherProcessReleasesOccupancy(): void
     {
         $autoload = var_export(dirname(__DIR__, 2) . '/vendor/autoload.php', true);
@@ -115,16 +129,41 @@ final class RuntimeInstanceTest extends FilesystemTestCase
             $next = new RuntimeInstance($this->directory, 'dev');
             self::assertTrue($next->isOccupied());
             $this->fixture('release', 'yes');
-            $next->acquire(1);
-            try {
-                self::assertFileExists($this->directory . '/released');
-            } finally {
-                $next->release();
-            }
+            self::assertTrue($next->waitForRelease(1));
+            self::assertFileExists($this->directory . '/released');
+            self::assertFalse($next->isOccupied());
+            $next->acquire();
+            $next->release();
         } finally {
             if (proc_get_status($process)['running']) { proc_terminate($process, SIGKILL); }
             fclose($pipes[1]);
             proc_close($process);
+        }
+    }
+
+    public function testOnlyStartupWithLockCanDiscardEvenMalformedPreviousDescription(): void
+    {
+        $old = new RuntimeInstance($this->directory, 'dev');
+        $old->acquire();
+        $next = new RuntimeInstance($this->directory, 'dev');
+        file_put_contents($old->path(), 'broken json');
+        try {
+            $next->clearPreviousDescription();
+            self::fail('未持锁的实例不能删除运行描述');
+        } catch (LogicException $error) {
+            self::assertSame('broken json', file_get_contents($old->path()));
+        } finally {
+            $old->release();
+        }
+        $next->acquire();
+        try {
+            self::assertFileExists($old->path(), '单独取锁不清理运行描述');
+            $next->clearPreviousDescription();
+            self::assertFileDoesNotExist($old->path());
+            $next->publish(['masterPid' => getmypid(), 'socketPath' => '/tmp/test.sock', 'pidFile' => '/tmp/test.pid']);
+            self::assertSame($next->runId, $next->read()['runId']);
+        } finally {
+            $next->release();
         }
     }
 
@@ -135,8 +174,8 @@ final class RuntimeInstanceTest extends FilesystemTestCase
         try {
             $instance->publish(['masterPid' => getmypid(), 'socketPath' => '/tmp/test.sock', 'pidFile' => '/tmp/test.pid']);
             $description = $instance->read();
-            self::assertSame(2, $description['protocolVersion']);
-            $description['protocolVersion'] = 1;
+            self::assertSame(3, $description['protocolVersion']);
+            $description['protocolVersion'] = 2;
             file_put_contents($instance->path(), json_encode($description, JSON_THROW_ON_ERROR));
             $this->expectException(UnexpectedValueException::class);
             $this->expectExceptionMessage('unsupported runtime information');

@@ -29,7 +29,8 @@
         "easyswoole/command": "^3.1",
         "easyswoole/crontab": "^2.0.2",
         "easyswoole/http": "^4.0",
-        "easyswoole/process": "^1.0.3"
+        "easyswoole/process": "^1.0.3",
+        "easyswoole/bridge": "^3.0.1"
     },
     "autoload": {
         "psr-4": {

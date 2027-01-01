@@ -12,17 +12,20 @@ use EasySwoole\Command\Contracts\CommandInterface;
 use EasySwoole\Command\Definition\ActionDefinition;
 use EasySwoole\Command\Definition\CommandDefinition;
 use EasySwoole\Command\Definition\Option;
+use EasySwoole\Command\Exception\InterruptedException;
 use EasySwoole\Command\Input\Input;
 use EasySwoole\Command\Result\CommandResult;
 use EasySwoole\EasySwoole\Ability\Bridge;
 use EasySwoole\EasySwoole\Runtime\BridgeClient;
 use EasySwoole\EasySwoole\Internal\Command\Utility;
+use JsonException;
+use RuntimeException;
 use UnexpectedValueException;
 
 /** 定时任务组命令，暂停、恢复和立即执行共用目标选择流程。 */
 class CrontabCommand implements CommandInterface
 {
-    public function __construct(private ?BridgeClient $runtime = null) {}
+    use ControlsProcesses;
 
     public function definition(): CommandDefinition
     {
@@ -88,7 +91,7 @@ class CrontabCommand implements CommandInterface
             'stop', 'resume', 'runJobNow' => $this->task($input, $console, $runtime),
             'stopAll', 'resumeAll' => $this->allTasks($input, $runtime),
             'setCrontabRule' => $this->setCrontabRule($input, $runtime),
-            'reload' => $this->reload($input, $runtime),
+            'reload' => $this->reloadComponent($runtime, 'crontab', $input->option('force') ? SIGKILL : SIGTERM),
         };
     }
 
@@ -165,7 +168,7 @@ class CrontabCommand implements CommandInterface
         $taskName = $input->option('taskName');
         $runId = null;
         if ($taskName !== null) {
-            $targets = [['taskName' => $taskName]];
+            $targets = [$taskName];
         } else {
             if (!$console->interactive()) {
                 return CommandResult::failure('interactive selection requires a terminal; pass --taskName');
@@ -186,17 +189,51 @@ class CrontabCommand implements CommandInterface
                 return CommandResult::success('task selection cancelled', []);
             }
             $runId = $snapshot->runId;
+            // 用户确认后统一刷新一次，后续单项操作仍限定在原实例。
+            $fresh = $runtime->call('crontabInfo', expectedRunId: $runId);
+            if (!$fresh->isSuccess()) {
+                return CommandResult::failure($fresh->message);
+            }
+            if (!is_array($fresh->data)) {
+                throw new UnexpectedValueException('invalid crontab task list returned by Bridge');
+            }
         }
 
-        $timeout = $action === 'runJobNow' ? 7.0 * count($targets) : 3.0;
-        $reply = $runtime->call($bridgeAction, ['targets' => $targets], $timeout, expectedRunId: $runId);
+        $timeout = $action === 'runJobNow' ? 7.0 : 3.0;
+        $results = [];
+        foreach ($targets as $name) {
+            if ($taskName === null) {
+                $before = $snapshot->data[$name];
+                $current = $fresh->data[$name] ?? null;
+                if (!$current || $current['taskRule'] !== $before['taskRule'] || $current['isStop'] !== $before['isStop']) {
+                    $results[$name] = ['code' => 'error', 'message' => 'selected task has changed'];
+                    continue;
+                }
+            }
+
+            try {
+                $reply = $runtime->call($bridgeAction, ['taskName' => $name], $timeout, expectedRunId: $runId);
+            } catch (InterruptedException $error) {
+                throw $error;
+            } catch (RuntimeException|JsonException $error) {
+                // 通讯异常时无法确认当前操作，保留已收到的结果，不重发或继续提交。
+                $results[$name] = ['code' => 'unknown', 'message' => $error->getMessage()];
+                break;
+            }
+            $results[$name] = ['code' => $reply->code, 'message' => $reply->message];
+            if ($runId !== null && $reply->runId !== null && $runId !== $reply->runId) {
+                break;
+            }
+        }
+
         $messages = [];
-        foreach ($reply->data ?? [] as $name => $row) {
+        $failed = false;
+        foreach ($results as $name => $row) {
+            $failed = $failed || $row['code'] !== 'ok';
             $message = $taskName === null ? $name . ': ' . $row['message'] : $row['message'];
             $messages[] = Text::clean($message, colors: false);
         }
-        return new CommandResult($reply->isSuccess() ? 0 : 1,
-            $messages ? implode(PHP_EOL, $messages) : $reply->message, $reply->data);
+        return new CommandResult($failed ? 1 : 0, implode(PHP_EOL, $messages), $results);
     }
 
     private function selectTasks(Console $console, array $tasks, string $verb): array
@@ -204,14 +241,10 @@ class CrontabCommand implements CommandInterface
         $items = [];
         foreach ($tasks as $name => $task) {
             $name = (string) $name;
-            // 标签只用于展示，提交原始任务名和选择时的状态，供 Bridge 执行前核对。
             $items[] = new Choice(
                 id: $name,
                 label: Text::clean($name, colors: false),
-                value: [
-                    'taskName' => $name,
-                    'expected' => ['taskRule' => $task['taskRule'], 'isStop' => $task['isStop']],
-                ],
+                value: $name,
                 description: $this->taskDetails($task)
             );
         }
@@ -235,11 +268,5 @@ class CrontabCommand implements CommandInterface
         $reply = $runtime->call('setCrontabRule', ['taskName' => $input->option('taskName'), 'taskRule' => $input->option('taskRule')]);
         $message = $reply->message === null ? null : Text::clean($reply->message, colors: false);
         return new CommandResult($reply->isSuccess() ? 0 : 1, $message, $reply->isSuccess() ? $reply->message : null);
-    }
-
-    private function reload(Input $input, BridgeClient $runtime): CommandResult
-    {
-        $reply = $runtime->call('crontabReload', ['signal' => $input->option('force') ? SIGKILL : SIGTERM]);
-        return new CommandResult($reply->isSuccess() ? 0 : 1, $reply->message, $reply->data);
     }
 }

@@ -171,7 +171,9 @@ final class ServerForceStopTest extends FilesystemTestCase
             $result = $this->runner(new RuntimeStub([BridgeReply::success($this->snapshot)]), $server)
                 ->dispatch(['server', 'restart', '--force', '--timeout=.02'], new Console(output: $output));
             self::assertSame(1, $result->exitCode);
-            self::assertSame('operation timed out', $result->message);
+            self::assertStringContainsString('instance lock is still held after sending SIGKILL', $result->message);
+            self::assertStringContainsString('lsof ' . escapeshellarg($this->instance->lockPath), $result->message);
+            self::assertStringNotContainsString('has exited', $result->message);
             self::assertCount(4, $server->signals);
             self::assertFalse(defined('EASYSWOOLE_RUNNING'));
             rewind($output);

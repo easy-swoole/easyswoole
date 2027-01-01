@@ -7,7 +7,9 @@ namespace EasySwoole\EasySwoole\Test\Unit;
 use EasySwoole\Command\Application;
 use EasySwoole\EasySwoole\Runtime\BridgeReply;
 use EasySwoole\EasySwoole\Internal\Command\DefaultCommand\CrontabCommand;
+use EasySwoole\EasySwoole\Test\Support\ProcessControlStub;
 use EasySwoole\EasySwoole\Test\Support\RuntimeStub;
+use RuntimeException;
 use EasySwoole\EasySwoole\Test\Support\TestConsole;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -27,7 +29,7 @@ final class CrontabCommandTest extends TestCase
         self::assertSame($tasks, $result->data);
     }
 
-    public function testInteractiveMultiSelectionRetriesConfirmationAndSubmitsOneBatchWithExpectedState(): void
+    public function testInteractiveSelectionRefreshesStateAndForwardsEachName(): void
     {
         $name = "\e[32m订单\e[0m\n同步";
         $state = ['taskRule' => '* * * * *', 'isStop' => 0];
@@ -36,17 +38,19 @@ final class CrontabCommandTest extends TestCase
             $name => ['code' => 'ok', 'message' => "\e[32mupdated\e[0m\nok"],
             '123' => ['code' => 'ok', 'message' => 'done'],
         ];
-        $runtime = new RuntimeStub([new BridgeReply(data: $tasks, runId: 'selected-run'), BridgeReply::success($results)]);
+        $runtime = new RuntimeStub([new BridgeReply(data: $tasks, runId: 'selected-run'),
+            BridgeReply::success($tasks), new BridgeReply(...$results[$name]), new BridgeReply(...$results['123'])]);
         $fixture = (object)['interactive' => true, 'inputs' => ['1,2', 'ys', 'yes'], 'prompts' => []];
         $this->expectOutputRegex('/Select crontab tasks to stop.*\[1\] 订单\?同步/s');
         $app = new Application(); $app->addCommand(new CrontabCommand($runtime));
         $result = $app->dispatch(['crontab', 'stop'], new TestConsole($fixture));
         self::assertSame(0, $result->exitCode);
-        self::assertCount(2, $runtime->calls);
-        self::assertSame(['stopCrontabRule', ['targets' => [
-            ['taskName' => $name, 'expected' => $state],
-            ['taskName' => '123', 'expected' => $tasks['123']],
-        ]], 3.0, 'selected-run'], $runtime->calls[1]);
+        self::assertSame([
+            ['crontabInfo', [], 3.0, null],
+            ['crontabInfo', [], 3.0, 'selected-run'],
+            ['stopCrontabRule', ['taskName' => $name], 3.0, 'selected-run'],
+            ['stopCrontabRule', ['taskName' => '123'], 3.0, 'selected-run'],
+        ], $runtime->calls);
         self::assertCount(3, $fixture->prompts);
         self::assertStringContainsString('Stop tasks: 订单?同步, 123?', $fixture->prompts[1]);
         self::assertSame($fixture->prompts[1], $fixture->prompts[2]);
@@ -59,13 +63,13 @@ final class CrontabCommandTest extends TestCase
         $name = "\e[32m订单\e[0m\n同步";
         $message = "crontab job [{$name}] updated";
         $data = [$name => ['code' => 'ok', 'message' => $message]];
-        $runtime = new RuntimeStub([BridgeReply::success($data), BridgeReply::success(message: $message)]);
+        $runtime = new RuntimeStub([BridgeReply::success(message: $message), BridgeReply::success(message: $message)]);
         $app = new Application();
         $app->addCommand(new CrontabCommand($runtime));
 
         $stop = $app->dispatch(['crontab', 'stop', '--taskName=' . $name]);
         $rule = $app->dispatch(['crontab', 'setCrontabRule', '--taskName=' . $name, '--taskRule=* * * * *']);
-        self::assertSame($name, $runtime->calls[0][1]['targets'][0]['taskName']);
+        self::assertSame($name, $runtime->calls[0][1]['taskName']);
         self::assertSame($name, $runtime->calls[1][1]['taskName']);
         self::assertSame('crontab job [订单?同步] updated', $stop->message);
         self::assertSame($stop->message, $rule->message);
@@ -87,7 +91,7 @@ final class CrontabCommandTest extends TestCase
     {
         $message = 'result: ' . $code;
         $expected = ['one' => ['code' => $code, 'message' => $message]];
-        $reply = new BridgeReply($code === 'ok' ? 'ok' : 'error', 'crontab operations completed', $expected);
+        $reply = new BridgeReply($code, $message);
         $directRuntime = new RuntimeStub([$reply]);
         $app = new Application();
         $app->addCommand(new CrontabCommand($directRuntime));
@@ -95,6 +99,7 @@ final class CrontabCommandTest extends TestCase
 
         $selectedRuntime = new RuntimeStub([
             new BridgeReply(data: ['one' => ['taskRule' => '* * * * *', 'isStop' => 0]], runId: 'selected-run'),
+            BridgeReply::success(['one' => ['taskRule' => '* * * * *', 'isStop' => 0]]),
             $reply,
         ]);
         $app = new Application();
@@ -110,11 +115,10 @@ final class CrontabCommandTest extends TestCase
         self::assertSame($message, $direct->message);
         self::assertSame('one: ' . $message, $selected->message);
         self::assertCount(1, $directRuntime->calls);
-        self::assertCount(2, $selectedRuntime->calls);
-        self::assertSame(['targets' => [['taskName' => 'one']]], $directRuntime->calls[0][1]);
-        self::assertSame(['targets' => [[
-            'taskName' => 'one', 'expected' => ['taskRule' => '* * * * *', 'isStop' => 0],
-        ]]], $selectedRuntime->calls[1][1]);
+        self::assertCount(3, $selectedRuntime->calls);
+        self::assertSame(['taskName' => 'one'], $directRuntime->calls[0][1]);
+        self::assertSame(['taskName' => 'one'], $selectedRuntime->calls[2][1]);
+        self::assertSame('selected-run', $selectedRuntime->calls[2][3]);
     }
 
     public static function cancelledConfirmations(): iterable
@@ -153,33 +157,35 @@ final class CrontabCommandTest extends TestCase
         ];
         $runtime = new RuntimeStub([
             new BridgeReply(data: ['one' => $state, 'two' => $state], runId: 'selected-run'),
-            BridgeReply::failure('crontab operations completed', $results),
+            BridgeReply::success(['one' => $state, 'two' => $state]),
+            new BridgeReply(...$results['one']),
+            new BridgeReply(...$results['two']),
         ]);
         $fixture = (object)['interactive' => true, 'inputs' => ['1,2', 'yes'], 'prompts' => []];
         $this->expectOutputRegex('/Select crontab tasks to run now/');
         $app = new Application(); $app->addCommand(new CrontabCommand($runtime));
         $result = $app->dispatch(['crontab', 'runJobNow'], new TestConsole($fixture));
         self::assertSame(1, $result->exitCode);
-        self::assertCount(2, $runtime->calls);
-        self::assertSame(14.0, $runtime->calls[1][2]);
+        self::assertCount(4, $runtime->calls);
+        self::assertSame([3.0, 3.0, 7.0, 7.0], array_column($runtime->calls, 2));
         self::assertSame('one: execution result is unknown' . PHP_EOL . 'two: done', $result->message);
         self::assertSame($results, $result->data);
     }
 
     public function testExplicitActionsForwardTheirArgumentsWithoutSelectingTasks(): void
     {
-        $targets = ['targets' => [['taskName' => 'demo']]];
+        $argumentsForJob = ['taskName' => 'demo'];
         foreach ([
-            ['stop', ['--taskName=demo'], 'stopCrontabRule', $targets, 3.0],
-            ['resume', ['--taskName=demo'], 'resumeCrontabRule', $targets, 3.0],
-            ['runJobNow', ['--taskName=demo'], 'runCrontabJobNow', $targets, 7.0],
+            ['stop', ['--taskName=demo'], 'stopCrontabRule', $argumentsForJob, 3.0],
+            ['resume', ['--taskName=demo'], 'resumeCrontabRule', $argumentsForJob, 3.0],
+            ['runJobNow', ['--taskName=demo'], 'runCrontabJobNow', $argumentsForJob, 7.0],
             ['stopAll', [], 'stopAllCrontabRule', [], 3.0],
             ['resumeAll', [], 'resumeAllCrontabRule', [], 3.0],
             ['setCrontabRule', ['--taskName=demo', '--taskRule=*/2 * * * *'],
                 'setCrontabRule', ['taskName' => 'demo', 'taskRule' => '*/2 * * * *'], 3.0],
         ] as [$name, $tokens, $bridge, $arguments, $timeout]) {
-            $data = isset($arguments['targets']) ? ['demo' => ['code' => 'ok', 'message' => 'done']] : null;
-            $runtime = new RuntimeStub([BridgeReply::success($data, 'done')]);
+            $data = $arguments === $argumentsForJob ? ['demo' => ['code' => 'ok', 'message' => 'done']] : null;
+            $runtime = new RuntimeStub([BridgeReply::success(message: 'done')]);
             $app = new Application();
             $app->addCommand(new CrontabCommand($runtime));
             $result = $app->dispatch(['crontab', $name, ...$tokens]);
@@ -189,4 +195,60 @@ final class CrontabCommandTest extends TestCase
         }
     }
 
+    public function testChangedRuleOrStateSkipsOnlyAffectedJobs(): void
+    {
+        $state = ['taskRule' => '* * * * *', 'isStop' => 0];
+        $jobs = ['a' => $state, 'b' => $state, 'c' => $state];
+        $fresh = $jobs;
+        $fresh['a']['taskRule'] = '0 * * * *';
+        $fresh['b']['isStop'] = 1;
+        $runtime = new RuntimeStub([
+            new BridgeReply(data: $jobs, runId: 'run'),
+            BridgeReply::success($fresh),
+            BridgeReply::success(message: 'done'),
+        ]);
+        $fixture = (object)['interactive' => true, 'inputs' => ['1,2,3', 'yes'], 'prompts' => []];
+        $this->expectOutputRegex('/Select crontab tasks/');
+        $app = new Application();
+        $app->addCommand(new CrontabCommand($runtime));
+        $result = $app->dispatch(['crontab', 'stop'], new TestConsole($fixture));
+        self::assertSame(1, $result->exitCode);
+        self::assertSame(['error', 'error', 'ok'], array_column($result->data, 'code'));
+        self::assertSame([['stopCrontabRule', ['taskName' => 'c'], 3.0, 'run']], array_slice($runtime->calls, 2));
+    }
+
+    public function testDisconnectKeepsCompletedResultsAndStopsSubmitting(): void
+    {
+        $state = ['taskRule' => '* * * * *', 'isStop' => 0];
+        $jobs = ['a' => $state, 'b' => $state, 'c' => $state];
+        $runtime = new RuntimeStub([
+            new BridgeReply(data: $jobs, runId: 'run'),
+            BridgeReply::success($jobs),
+            BridgeReply::success(message: 'done'),
+            new RuntimeException('connection lost'),
+        ]);
+        $fixture = (object)['interactive' => true, 'inputs' => ['1,2,3', 'yes'], 'prompts' => []];
+        $this->expectOutputRegex('/Select crontab tasks/');
+        $app = new Application();
+        $app->addCommand(new CrontabCommand($runtime));
+        $result = $app->dispatch(['crontab', 'runJobNow'], new TestConsole($fixture));
+        self::assertSame(1, $result->exitCode);
+        self::assertSame(['a' => ['code' => 'ok', 'message' => 'done'],
+            'b' => ['code' => 'unknown', 'message' => 'connection lost']], $result->data);
+        self::assertCount(4, $runtime->calls);
+    }
+
+    public function testReloadUsesRegisteredComponentInsteadOfMatchingGroupNames(): void
+    {
+        $runtime = new RuntimeStub([BridgeReply::success([
+            ['pid' => 101, 'component' => 'crontab'],
+            ['pid' => 102, 'component' => null, 'processGroup' => 'demo.Crontab'],
+            ['pid' => 103, 'component' => 'task'],
+        ])]);
+        $app = new Application();
+        $app->addCommand(new CrontabCommand($runtime, $control = new ProcessControlStub()));
+        self::assertSame(0, $app->dispatch(['crontab', 'reload', '--force'])->exitCode);
+        self::assertSame([['processInfo', [], 3.0, null]], $runtime->calls);
+        self::assertSame([[101, SIGKILL]], $control->signals);
+    }
 }

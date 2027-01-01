@@ -8,17 +8,20 @@ use App\HttpController\Router;
 use Composer\Autoload\ClassLoader;
 use EasySwoole\Component\Container\Di;
 use EasySwoole\EasySwoole\Ability\ProcessRegistry;
+use EasySwoole\EasySwoole\AbstractInterface\Log\LoggerInterface;
 use EasySwoole\EasySwoole\AbstractInterface\Log\TriggerInterface;
 use EasySwoole\EasySwoole\Config;
 use EasySwoole\EasySwoole\Core;
 use EasySwoole\EasySwoole\EasySwooleEvent;
 use EasySwoole\EasySwoole\Internal\Http\Dispatcher;
+use EasySwoole\EasySwoole\Logger;
 use EasySwoole\EasySwoole\Runtime\BridgeClient;
 use EasySwoole\EasySwoole\Runtime\EventRegister;
 use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
 use EasySwoole\EasySwoole\ServerManager;
 use EasySwoole\EasySwoole\SysConst;
 use EasySwoole\EasySwoole\Trigger;
+use EasySwoole\EasySwoole\Utility\DefaultTrigger;
 use EasySwoole\Http\Request;
 use EasySwoole\Http\Response;
 use EasySwoole\EasySwoole\Test\Support\FrameworkTestCase;
@@ -189,7 +192,7 @@ final class CoreTest extends FrameworkTestCase
                         $callback($nativeRequest, $nativeResponse);
                     }
                     self::assertSame(1, Router::$initializations);
-                    self::assertSame($requests, $after);
+                    self::assertSame($fails ? 0 : $requests, $after);
                 } finally {
                     $stop();
                 }
@@ -207,13 +210,17 @@ final class CoreTest extends FrameworkTestCase
         $requests = $responses = [];
         $after = $exceptions = $replacementCalls = 0;
         $handlers = [
-            SysConst::HTTP_GLOBAL_ON_REQUEST => static function (Request $request, Response $response) use (&$requests, &$responses): void {
+            SysConst::HTTP_GLOBAL_ON_REQUEST => static function (Request $request, Response $response) use (&$requests, &$responses): bool {
                 $requests[] = $request;
                 $responses[] = $response;
-                throw new RuntimeException('request failed');
+                return false;
             },
-            SysConst::HTTP_GLOBAL_AFTER_REQUEST => static function () use (&$after): void { ++$after; },
+            SysConst::HTTP_GLOBAL_AFTER_REQUEST => static function () use (&$after): void {
+                ++$after;
+                throw new RuntimeException('after request failed');
+            },
             SysConst::HTTP_EXCEPTION_HANDLER => static function (Throwable $error, Request $request, Response $response) use (&$exceptions): void {
+                self::assertSame('after request failed', $error->getMessage());
                 ++$exceptions;
                 $response->withStatus(409)->write('cached handler');
             },
@@ -294,59 +301,121 @@ final class CoreTest extends FrameworkTestCase
         self::assertSame(array_fill_keys(array_keys($reads), 1), $reads);
     }
 
-    public function testRequestConstructionFailureIsLoggedWithoutSendingOrCallingHooks(): void
+    public function testRequestConstructionFailureEndsWithGeneric500BeforeReportingWithoutCallingHooks(): void
     {
         [, , , $callback] = $this->prepareWorkerCallbacks(true);
         $calls = 0;
         $hook = static function () use (&$calls): void { ++$calls; };
         Di::getInstance()->set(SysConst::HTTP_GLOBAL_ON_REQUEST, $hook);
         Di::getInstance()->set(SysConst::HTTP_GLOBAL_AFTER_REQUEST, $hook);
+        Di::getInstance()->set(SysConst::HTTP_EXCEPTION_HANDLER, $hook);
+        $events = [];
         $trigger = $this->createMock(TriggerInterface::class);
-        $trigger->expects(self::once())->method('throwable')->with(self::isInstanceOf(Throwable::class));
+        $trigger->expects(self::once())->method('throwable')->willReturnCallback(static function (Throwable $error) use (&$events): void {
+            $events[] = 'report';
+        });
         Trigger::getInstance($trigger);
 
         $nativeRequest = SwooleRequest::create();
         $nativeRequest->server = ['request_method' => 'GET', 'server_protocol' => new stdClass()];
         $nativeResponse = $this->createMock(SwooleResponse::class);
         $nativeResponse->expects(self::never())->method('isWritable');
-        $nativeResponse->expects(self::never())->method('status');
+        $nativeResponse->expects(self::once())->method('status')->with(500)->willReturn(true);
         $nativeResponse->expects(self::never())->method('header');
-        $nativeResponse->expects(self::never())->method('end');
+        $nativeResponse->expects(self::once())->method('end')->with('Internal Server Error')
+            ->willReturnCallback(static function () use (&$events): bool {
+                $events[] = 'end';
+                return true;
+            });
         $callback($nativeRequest, $nativeResponse);
+        self::assertSame(['end', 'report'], $events);
         self::assertSame(0, $calls);
     }
 
-    public function testFailedExceptionHandlerIsDisabledOnlyForCurrentRequest(): void
+    public static function handlerFailures(): iterable
+    {
+        yield '重抛业务异常' => [true];
+        yield '抛出处理器自身的异常' => [false];
+    }
+
+    #[DataProvider('handlerFailures')]
+    public function testHandlerFailurePropagatesAfterCommittingCurrentResponse(bool $rethrow): void
     {
         [, , , $callback] = $this->prepareWorkerCallbacks(true);
+        $original = new RuntimeException('request failed');
+        $failure = $rethrow ? $original : new RuntimeException('exception handler failed');
         $exceptions = $after = 0;
-        Di::getInstance()->set(SysConst::HTTP_GLOBAL_ON_REQUEST, static function (): void {
-            throw new RuntimeException('request failed');
+        Di::getInstance()->set(SysConst::HTTP_GLOBAL_ON_REQUEST, static function (Request $request, Response $response) use ($original): void {
+            $response->withStatus(409)->write('business');
+            throw $original;
         });
         Di::getInstance()->set(SysConst::HTTP_GLOBAL_AFTER_REQUEST, static function () use (&$after): void {
             ++$after;
-            throw new RuntimeException('after request failed');
         });
-        Di::getInstance()->set(SysConst::HTTP_EXCEPTION_HANDLER, static function () use (&$exceptions): void {
+        Di::getInstance()->set(SysConst::HTTP_EXCEPTION_HANDLER, static function (Throwable $error, Request $request, Response $response) use (&$exceptions, $original, $failure): void {
+            self::assertSame($original, $error);
             ++$exceptions;
-            throw new RuntimeException('exception handler failed');
+            if ($failure === $error) {
+                throw $error;
+            }
+            $response->withStatus(422)->write(' handled');
+            throw $failure;
         });
         $trigger = $this->createMock(TriggerInterface::class);
-        $trigger->expects(self::exactly(6))->method('throwable')->with(self::isInstanceOf(Throwable::class));
+        $trigger->expects(self::never())->method('throwable');
         Trigger::getInstance($trigger);
 
-        // 同一回调处理连续请求，处理器的停用状态不能跨请求保留。
-        for ($i = 0; $i < 2; ++$i) {
-            $nativeRequest = SwooleRequest::create();
-            $nativeRequest->parse("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
-            $nativeResponse = $this->createMock(SwooleResponse::class);
-            $nativeResponse->method('header')->willReturn(true);
-            $nativeResponse->expects(self::once())->method('status')->with(500)->willReturn(true);
-            $nativeResponse->expects(self::once())->method('end')->with('Internal Server Error')->willReturn(true);
+        $nativeRequest = SwooleRequest::create();
+        $nativeRequest->parse("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        $nativeResponse = $this->createMock(SwooleResponse::class);
+        $nativeResponse->method('header')->willReturn(true);
+        $nativeResponse->expects(self::once())->method('status')->with($rethrow ? 409 : 422)->willReturn(true);
+        $nativeResponse->expects(self::once())->method('end')->with($rethrow ? 'business' : 'business handled')->willReturn(true);
+        try {
             $callback($nativeRequest, $nativeResponse);
+            self::fail('异常处理器抛出的异常应传出请求回调');
+        } catch (RuntimeException $error) {
+            self::assertSame($failure, $error);
         }
-        self::assertSame(2, $exceptions);
-        self::assertSame(2, $after);
+        self::assertSame(1, $exceptions);
+        self::assertSame(0, $after);
+    }
+
+    public static function reportingFailures(): iterable
+    {
+        yield 'Trigger 抛错' => [false];
+        yield '默认 Trigger 调用 Logger 时抛错' => [true];
+    }
+
+    #[DataProvider('reportingFailures')]
+    public function testReportingFailurePropagatesAfterDefault500(bool $loggerFails): void
+    {
+        [, , , $callback] = $this->prepareWorkerCallbacks(true);
+        $original = new RuntimeException('request failed');
+        Di::getInstance()->set(SysConst::HTTP_GLOBAL_ON_REQUEST, static function (Request $request, Response $response) use ($original): void {
+            $response->write('partial');
+            throw $original;
+        });
+        $failure = new RuntimeException('reporting failed');
+        if ($loggerFails) {
+            $logger = $this->createMock(LoggerInterface::class);
+            $logger->expects(self::once())->method('log')->with(self::stringContains('request failed'))->willThrowException($failure);
+            Logger::getInstance($logger)->displayConsole(false);
+            Trigger::getInstance(new DefaultTrigger());
+        } else {
+            $trigger = $this->createMock(TriggerInterface::class);
+            $trigger->expects(self::once())->method('throwable')->with(self::identicalTo($original))->willThrowException($failure);
+            Trigger::getInstance($trigger);
+        }
+
+        $nativeRequest = SwooleRequest::create();
+        $nativeRequest->parse("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        $nativeResponse = $this->createMock(SwooleResponse::class);
+        $nativeResponse->method('header')->willReturn(true);
+        $nativeResponse->expects(self::once())->method('status')->with(500)->willReturn(true);
+        $nativeResponse->expects(self::once())->method('end')->with('Internal Server Error')->willReturn(true);
+        $this->expectExceptionObject($failure);
+        $callback($nativeRequest, $nativeResponse);
     }
 
     public static function fileErrorResponseStates(): array
@@ -359,23 +428,17 @@ final class CoreTest extends FrameworkTestCase
     {
         [, , , $callback] = $this->prepareWorkerCallbacks(true);
         $file = $this->fixture('secret', 'PRIVATE');
-        Di::getInstance()->set(SysConst::HTTP_GLOBAL_ON_REQUEST, static function ($request, Response $response) use ($file): void {
+        Di::getInstance()->set(SysConst::HTTP_GLOBAL_ON_REQUEST, static function ($request, Response $response) use ($file, $state): void {
             $response->withStatus(206)->withHeader('Content-Disposition', 'attachment; filename=secret');
             $response->withHeader('Content-Encoding', 'gzip')->withHeader('Content-Length', '999');
             $response->setCookie('session', 'old');
             $response->sendFile($file);
-            throw new RuntimeException('file response failed');
-        });
-        Di::getInstance()->set(SysConst::HTTP_GLOBAL_AFTER_REQUEST, static function ($request, Response $response) use ($state): void {
-            self::assertSame(500, $response->getStatusCode());
-            self::assertNull($response->getSendFile());
-            self::assertSame(['Server' => ['EasySwoole']], $response->getHeaders());
-            self::assertSame('Internal Server Error', (string) $response->getBody());
             if ($state === 'detach') {
                 $response->detach();
             } elseif ($state === 'sent') {
                 self::assertTrue($response->send());
             }
+            throw new RuntimeException('file response failed');
         });
         $trigger = $this->createMock(TriggerInterface::class);
         $trigger->expects(self::once())->method('throwable')->with(self::isInstanceOf(RuntimeException::class));
@@ -385,13 +448,17 @@ final class CoreTest extends FrameworkTestCase
         $nativeRequest->parse("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
         $nativeResponse = $this->createMock(SwooleResponse::class);
         $nativeResponse->expects(self::never())->method('isWritable');
-        $nativeResponse->expects(self::never())->method('sendfile');
+        $nativeResponse->expects($state === 'sent' ? self::once() : self::never())->method('sendfile')->with($file)->willReturn(true);
         if ($state === 'detach') {
             $nativeResponse->expects(self::never())->method('status');
             $nativeResponse->expects(self::never())->method('end');
             $nativeResponse->expects(self::once())->method('detach')->willReturn(true);
-        } else {
+        } elseif ($state === 'sent') {
             $nativeResponse->method('header')->willReturn(true);
+            $nativeResponse->expects(self::once())->method('status')->with(206)->willReturn(true);
+            $nativeResponse->expects(self::never())->method('end');
+        } else {
+            $nativeResponse->expects(self::once())->method('header')->with('Server', 'EasySwoole')->willReturn(true);
             $nativeResponse->expects(self::once())->method('status')->with(500)->willReturn(true);
             $nativeResponse->expects(self::once())->method('end')->with('Internal Server Error')->willReturn(true);
         }
@@ -439,7 +506,7 @@ final class CoreTest extends FrameworkTestCase
                 ->with($mode === 'logicalEnd' ? 'chosen' : 'Internal Server Error')->willReturn(true);
         }
         $callback($nativeRequest, $nativeResponse);
-        self::assertSame(1, $after);
+        self::assertSame(0, $after);
     }
 
     public static function failedCommits(): array
@@ -531,6 +598,30 @@ final class CoreTest extends FrameworkTestCase
                 $stop();
             } finally { $stop(); }
         });
+    }
+
+    public function testNewServerInvalidatesOldDescriptionBeforeApplicationEventsAndKeepsPidFile(): void
+    {
+        $old = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, 'dev');
+        $old->acquire();
+        $pidFile = $this->fixture('runtime/old.pid', '123');
+        $old->publish(['masterPid' => getmypid(), 'pidFile' => $pidFile, 'socketPath' => '/tmp/unused.sock']);
+        $old->release();
+        $this->fixture('runtime/EasySwooleEvent.php', <<<'PHP'
+            <?php
+            namespace EasySwoole\EasySwoole;
+            use EasySwoole\EasySwoole\Runtime\RuntimeInstance;
+            class EasySwooleEvent {
+                public static bool $observed = false;
+                public static function mainServerCreate($events): void {
+                    $instance = new RuntimeInstance(EASYSWOOLE_TEMP_DIR, Core::getInstance()->runMode());
+                    self::$observed = $instance->isOccupied() && !is_file($instance->path());
+                }
+            }
+            PHP);
+        $this->prepareWorkerCallbacks();
+        self::assertTrue(EasySwooleEvent::$observed);
+        self::assertSame('123', file_get_contents($pidFile));
     }
 
     public function testUnknownServerTypeStopsBeforeEventsAndReleasesInstanceLock(): void

@@ -15,9 +15,9 @@ use Throwable;
 /** TEMP_DIR 下的实例占用和定位文件，不读取项目配置或判断组件就绪。 */
 final class RuntimeInstance
 {
-    public const PROTOCOL_VERSION = 2;
+    public const PROTOCOL_VERSION = 3;
     public readonly string $runId;
-    private readonly string $lockPath;
+    public readonly string $lockPath;
     private mixed $occupancy = null;
 
     public function __construct(public readonly string $tempDir, public readonly string $mode)
@@ -31,7 +31,7 @@ final class RuntimeInstance
 
     public function path(): string { return rtrim($this->tempDir, '/') . '/.easyswoole/' . $this->mode . '.json'; }
 
-    /** 普通启动立即检查；重启可在指定时间内等待旧实例释放占用。 */
+    /** 获取独占锁，默认在已有实例占用时立即失败。 */
     public function acquire(float $timeout = 0): void
     {
         $deadline = $timeout === 0.0 ? null : Deadline::after($timeout);
@@ -86,12 +86,38 @@ final class RuntimeInstance
         }
     }
 
+    /** 只读等待实例释放，不创建或接管锁文件。探测失败与等待超时分别处理。 */
+    public function waitForRelease(float $timeout): bool
+    {
+        $deadline = Deadline::after($timeout);
+        while ($this->isOccupied()) {
+            $remaining = $deadline->remainingOrZero();
+            if ($remaining <= 0) {
+                return false;
+            }
+            usleep((int) (min(.05, $remaining) * 1e6));
+        }
+        return true;
+    }
+
     public function release(): void
     {
         if (is_resource($this->occupancy)) {
             fclose($this->occupancy);
         }
         $this->occupancy = null;
+    }
+
+    /** 仅正式启动时调用，旧描述可能已损坏，无需解析。PID 文件由 Swoole 管理。 */
+    public function clearPreviousDescription(): void
+    {
+        if (!is_resource($this->occupancy)) {
+            throw new LogicException('Cannot clear runtime information without the instance lock.');
+        }
+        $path = $this->path();
+        if ((file_exists($path) || is_link($path)) && !@unlink($path)) {
+            throw new RuntimeException('Cannot remove stale runtime information for mode ' . $this->mode);
+        }
     }
 
     public function publish(array $description): void

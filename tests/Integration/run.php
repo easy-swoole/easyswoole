@@ -44,18 +44,19 @@ final class RuntimeIntegration
         fclose($socket);
         $fixture = dirname(__DIR__) . '/Fixtures/Runtime';
         foreach (['EasySwooleEvent.php', 'query.php', 'manager-start.php'] as $file) { copy($fixture . '/' . $file, $this->root . '/' . $file); }
+        copy($fixture . '/FixtureCommand.php', $this->root . '/App/FixtureCommand.php');
         copy($daemon ? $framework . '/src/Resource/Http/Index._php' : $fixture . '/Index.php', $this->root . '/App/HttpController/Index.php');
         copy($framework . '/src/Resource/Http/Router._php', $this->root . '/App/HttpController/Router.php');
         copy($framework . '/src/Resource/easyswoole', $this->root . '/easyswoole.php');
         file_put_contents($this->root . '/bootstrap.php', <<<'PHP'
             <?php
             use EasySwoole\EasySwoole\Ability\Bridge;
-            use EasySwoole\EasySwoole\Runtime\BridgeReply;
+            use App\FixtureCommand;
 
             $loader = require __DIR__ . '/vendor/autoload.php';
             $loader->addPsr4('App\\', __DIR__ . '/App', true);
-            Bridge::getInstance()->register('fixture.bootstrap', static fn (array $arguments): BridgeReply =>
-                BridgeReply::success([EASYSWOOLE_TEMP_DIR, EASYSWOOLE_LOG_DIR, getmypid()]));
+            Bridge::getInstance()->getCommandContainer()->set(new FixtureCommand('fixture.bootstrap',
+                static fn (): array => [EASYSWOOLE_TEMP_DIR, EASYSWOOLE_LOG_DIR, getmypid()]));
             PHP);
         if (!$this->daemon && !$this->raw && !$this->readOnly) {
             // 仅模拟用户名映射缺失，真实服务仍以当前有效 UID 启动并接受管理查询。
@@ -103,6 +104,7 @@ final class RuntimeIntegration
                 && !is_dir($this->root . '/.easyswoole') && is_file($this->descriptionPath())
                 && is_file($this->tempDir . '/.easyswoole/dev.instance.lock')
                 && !file_exists($this->tempDir . '/.easyswoole/dev.lock'), '外部 TEMP_DIR 只需运行描述和实例锁');
+            $this->check($description['protocolVersion'] === 3 && !isset($description['maxPacketSize']), '运行描述使用管理协议 3');
             $this->check($description['socketPath'] === $this->tempDir . '/RuntimeTest.dev.Bridge.sock', 'Bridge Socket 使用服务名和模式');
             $this->check($description['pidFile'] === $this->tempDir . '/custom.pid', '自定义 PID 文件');
             $rows = $this->wait(function (): array|false {
@@ -170,14 +172,13 @@ final class RuntimeIntegration
                     $hooks = file_get_contents($this->tempDir . '/http-hooks');
                     $this->check(substr_count($hooks, "before:{$path}\n") === 1 && substr_count($hooks, "after:{$path}\n") === 1, $path . ' 前后钩子各执行一次');
                 }
-                [$status, $body] = $this->http('/handledFailure');
-                $this->check($status === 409 && $body === 'handled', '自定义全局异常处理');
                 [$status, $body] = $this->http('/afterFailure');
-                $this->check($status === 500 && $body === 'Internal Server Error', '结束钩子及异常处理器抛出仍收尾一次');
+                $this->check($status === 500 && $body === 'Internal Server Error', '结束钩子抛错时默认 500 替换已有正文');
                 [$status, $body] = $this->http('/doubleFailure');
-                $this->check($status === 500 && $body === 'Internal Server Error', '分发与结束钩子同时失败仍提交一次');
-                $this->check(substr_count(file_get_contents($this->tempDir . '/http-hooks'), "exception:/doubleFailure\n") === 1,
-                    '同一请求不重复调用已经失败的异常处理器');
+                $hooks = file_get_contents($this->tempDir . '/http-hooks');
+                $this->check($status === 500 && $body === 'Internal Server Error' && !str_contains($hooks, "after:/doubleFailure\n"),
+                    '分发异常直接进入默认处理，跳过结束钩子');
+                $this->check(substr_count($hooks, "after:/afterFailure\n") === 1, '结束钩子抛错后不再调用');
                 foreach (['/chunkFailure' => [200, 'part'], '/emptyChunkFailure' => [500, 'Internal Server Error'], '/logicalEndFailure' => [200, 'chosen']] as $path => $expected) {
                     [$status, $body] = $this->http($path);
                     $this->check([$status, $body] === $expected, $path . ' 按实际发送进度收尾');
@@ -245,13 +246,13 @@ final class RuntimeIntegration
         $this->check($this->description()['runId'] === $before['runId'] && is_file($before['pidFile']),
             '强杀不主动删除运行描述或 PID 文件');
         $this->check($this->command(['server', 'start', '--d'])['code'] === 0, '强杀后沿原有入口重新启动');
-        $this->wait(fn () => $this->description()['runId'] !== $before['runId'], 'start after force stop');
+        $this->wait(fn () => is_file($this->descriptionPath()) && $this->description()['runId'] !== $before['runId'], 'start after force stop');
         $this->wait(fn () => count($this->query('processInfo')['data']) === 7, 'processes after force stop');
         $before = $this->description();
         $restart = $this->command(['server', 'restart', '--force']);
         $this->check($restart['code'] === 0 && str_contains($restart['output'], 'process exit is not confirmed')
             && str_contains($restart['output'], 'restarting'), '强制重启先发送快照信号，再等待实例退出后启动');
-        $this->wait(fn () => $this->description()['runId'] !== $before['runId'], 'forced restart generation');
+        $this->wait(fn () => is_file($this->descriptionPath()) && $this->description()['runId'] !== $before['runId'], 'forced restart generation');
         $this->wait(fn () => count($this->query('processInfo')['data']) === 7, 'processes after forced restart');
         $this->check(true, '强制重启创建新实例且各组件重新登记');
     }
@@ -260,19 +261,26 @@ final class RuntimeIntegration
     {
         $before = substr_count(file_get_contents($this->tempDir . '/events'), "initialize\n");
         $creations = substr_count(file_get_contents($this->tempDir . '/events'), "mainServerCreate\n");
-        $bridge = $this->row($this->query('processInfo')['data'], 'easyswoole.bridge');
-        $this->check($this->query('fixture.bootstrap')['data'] === [$this->tempDir, $this->tempDir . '/Log', $bridge['pid']],
-            'bootstrap 提前注册的动作在 Bridge 进程中读取最终目录');
+        $bridge = $this->row($this->query('processInfo')['data'], 'RuntimeTest.dev.Bridge');
+        $external = $this->directRequest($description, 'processInfo');
+        $this->check($external['status'] === 'SUCCESS' && $external['args']['code'] === 'ok'
+            && $external['args']['runId'] === $description['runId']
+            && $external['args']['data'][$bridge['processId']]['pid'] === $bridge['pid'], '外部工具直连 Socket 查询运行实例');
+        $expired = $this->directRequest($description, 'processInfo', expiresAt: microtime(true) - 1);
+        $this->check($expired['args']['code'] === 'error' && $expired['args']['message'] === 'management request expired',
+            '接收过期管理请求后拒绝分发');
+        $this->check($this->query('fixture.bootstrap')['args'] === [$this->tempDir, $this->tempDir . '/Log', $bridge['pid']],
+            'bootstrap 提前注册的命令在 Bridge 进程中读取最终目录');
         $custom = $this->query('fixture.echo', ['runId' => 'business-run', 'store' => '中文']);
-        $this->check($custom['code'] === 'ok' && $custom['data']['arguments'] === ['runId' => 'business-run', 'store' => '中文'], '自定义动作保留业务 runId 和原始数据');
-        $this->check($custom['runId'] === $description['runId'] && $custom['data']['pid'] === $bridge['pid']
-            && $custom['data']['mode'] === 'dev', '动作继承启动前注册并在 Bridge 进程执行');
-        $this->check($this->query('fixture.main')['data'] === 'mainServerCreate', 'mainServerCreate 中注册的动作可调用');
-        $this->check($this->query('fixture.fail')['message'] === 'fixture action failed', '自定义动作异常走失败回复');
-        $this->check($this->query('fixture.missing')['code'] === 'error', '未注册动作走失败回复');
+        $this->check($custom['status'] === 'SUCCESS' && $custom['args']['arguments'] === ['runId' => 'business-run', 'store' => '中文'], '自定义命令保留业务 runId 和原始数据');
+        $this->check($custom['args']['pid'] === $bridge['pid']
+            && $custom['args']['mode'] === 'dev', '命令继承启动前注册并在 Bridge 进程执行');
+        $this->check($this->query('fixture.main')['args'] === 'mainServerCreate', 'mainServerCreate 中注册的命令可调用');
+        $this->check($this->query('fixture.fail')['status'] === 'COMMAND_EXEC_ERROR', '自定义命令异常走失败回复');
+        $this->check($this->query('fixture.missing')['status'] === 'COMMAND_NOT_FOUND', '未注册命令走失败回复');
         $control = $this->query('fixture.control');
-        $this->check($control['data'][0]['deferred'] && $control['data'][0]['signal'] === SIGKILL, '自定义回复的控制同名字段原样返回');
-        $this->check($this->row($this->query('processInfo')['data'], 'easyswoole.bridge')['pid'] === $bridge['pid'], '自定义回复不触发 Bridge 终止信号');
+        $this->check($control['args'][0]['deferred'] && $control['args'][0]['signal'] === SIGKILL, '自定义回复的控制同名字段原样返回');
+        $this->check($this->row($this->query('processInfo')['data'], 'RuntimeTest.dev.Bridge')['pid'] === $bridge['pid'], '自定义回复不触发 Bridge 终止信号');
         $masterSelection = $this->command(['process', 'kill', '--pid=' . $description['masterPid']]);
         $this->check($masterSelection['code'] === 0 && str_contains($masterSelection['output'], 'No processes matched'), 'process kill 不匹配 master');
         foreach ([['server', 'status'], ['process', 'show'], ['task', 'show'], ['crontab', 'show']] as $tokens) {
@@ -290,12 +298,26 @@ final class RuntimeIntegration
         $this->check(str_contains(file_get_contents($this->tempDir . '/http-document.html'), json_encode('/hello/{who}', JSON_THROW_ON_ERROR)), 'HTTP 文档使用初始化中注册的路由映射');
         $this->check(substr_count(file_get_contents($this->tempDir . '/events'), "initialize\n") === $before + 2
             && substr_count(file_get_contents($this->tempDir . '/events'), "mainServerCreate\n") === $creations, '两个 HTTP 工具各初始化一次，不创建服务');
-        $tasks = $this->query('taskStatus')['data'];
-        $this->check($this->command(['task', 'reload', '--rolling', '--timeout=5'])['code'] === 0, 'Task 滚动重启');
-        foreach ($this->query('taskStatus')['data'] as $index => $task) {
-            $this->check($task['accepting'] && $task['generation'] > $tasks[$index]['generation'] && $task['pid'] !== $tasks[$index]['pid'], 'Task Worker 换代并接单');
+        $components = array_count_values(array_filter(array_column($this->query('processInfo')['data'], 'component')));
+        $this->check(($components['task'] ?? 0) === 2 && ($components['crontab'] ?? 0) === 2, '按登记类型识别 Task 和 Crontab 进程');
+        foreach ([['task', 'reload'], ['task', 'reload', '--force']] as $tokens) {
+            $previous = $this->query('taskStatus')['data'];
+            $this->check(count($previous) === 2, '重载前可查询两个 Task Worker');
+            $result = $this->command($tokens);
+            $this->check($result['code'] === 0, implode(' ', $tokens) . ': ' . $result['output']);
+            // 仅测试等待宿主拉起新 Worker，命令发送完信号即返回。
+            $this->wait(function () use ($previous): bool {
+                $current = $this->query('taskStatus')['data'];
+                foreach ($previous as $index => $worker) {
+                    if (empty($current[$index]['accepting']) || $current[$index]['pid'] === $worker['pid']) {
+                        return false;
+                    }
+                }
+                return true;
+            }, 'Task workers after ' . implode(' ', $tokens));
         }
         $this->wait(fn () => isset($this->query('crontabInfo')['data']['demo']), 'Crontab state');
+        $crontab = array_filter($this->query('processInfo')['data'], static fn (array $row) => $row['component'] === 'crontab');
         foreach ([['crontab', 'runJobNow', '--taskName=demo'], ['crontab', 'stop', '--taskName=demo'],
             ['crontab', 'resumeAll'], ['crontab', 'stopAll'], ['crontab', 'resume', '--taskName=demo'], ['crontab', 'stop', '--taskName=demo'],
             ['crontab', 'setCrontabRule', '--taskName=demo', '--taskRule=*/2 * * * *'], ['crontab', 'reload']] as $tokens) {
@@ -303,26 +325,32 @@ final class RuntimeIntegration
             $this->check($result['code'] === 0, implode(' ', $tokens) . ': ' . $result['output']);
         }
         $this->check(is_file($this->tempDir . '/jobs'), 'Crontab 任务真实执行');
-        $this->wait(function (): bool {
+        $this->wait(function () use ($crontab): bool {
+            $current = $this->query('processInfo')['data'];
+            foreach ($crontab as $id => $row) {
+                if (($current[$id]['generation'] ?? 0) <= $row['generation'] || $current[$id]['pid'] === $row['pid']) {
+                    return false;
+                }
+            }
             $job = $this->query('crontabInfo')['data']['demo'] ?? null;
             return $job !== null && $job['isStop'] === 1 && $job['taskRule'] === '*/2 * * * *';
         }, 'Crontab replacement state');
         $this->check(true, 'Crontab 重启保留暂停和规则');
         $snapshot = $this->query('crontabInfo');
-        $job = $snapshot['data']['demo'];
-        $target = ['taskName' => 'demo', 'expected' => ['taskRule' => $job['taskRule'], 'isStop' => $job['isStop']]];
-        $reply = $this->query('resumeCrontabRule', ['targets' => [['taskName' => 'missing'], $target]], $snapshot['runId']);
-        $this->check($reply['code'] === 'error' && $reply['data']['missing']['code'] === 'error'
-            && $reply['data']['demo']['code'] === 'ok', 'Crontab 批量恢复时保留失败和成功的逐项结果');
-        $reply = $this->query('stopCrontabRule', ['targets' => [$target]], $snapshot['runId']);
-        $this->check($reply['data']['demo']['message'] === 'selected task has changed'
-            && $this->query('crontabInfo')['data']['demo']['isStop'] === 0, 'Crontab 拒绝使用恢复前的快照暂停任务');
-        $bridge = $this->row($this->query('processInfo')['data'], 'easyswoole.bridge');
-        $reply = $this->query('processTerminate', ['targets' => [$bridge]], expectedRunId: 'expired-run');
-        $this->check($reply['code'] === 'error', '旧 runId 不能控制当前实例');
-        $this->check($this->command(['process', 'kill', '--pid=' . $bridge['pid']])['code'] === 0, 'Bridge 自身退出先回复受理');
+        $reply = $this->query('resumeCrontabRule', ['taskName' => 'missing'], $snapshot['runId']);
+        $this->check($reply['code'] === 'error', 'Crontab 返回单项失败');
+        $reply = $this->query('resumeCrontabRule', ['taskName' => 'demo'], $snapshot['runId']);
+        $this->check($reply['code'] === 'ok' && $this->query('crontabInfo')['data']['demo']['isStop'] === 0,
+            'Crontab 转发单项恢复');
+        $reply = $this->query('stopCrontabRule', ['taskName' => 'demo'], expectedRunId: 'expired-run');
+        $this->check($reply['code'] === 'error' && $this->query('crontabInfo')['data']['demo']['isStop'] === 0,
+            '旧 runId 不能控制当前实例');
+        $bridge = $this->row($this->query('processInfo')['data'], 'RuntimeTest.dev.Bridge');
+        $rejected = $this->directRequest($description, 'processTerminate', ['targets' => [$bridge]]);
+        $this->check($rejected['args']['code'] === 'error', '直连工具不能要求 Bridge 发送信号');
+        $this->check($this->command(['process', 'kill', '--pid=' . $bridge['pid']])['code'] === 0, 'CLI 直接向 Bridge 发送信号');
         $this->wait(function () use ($bridge): bool {
-            $current = $this->row($this->query('processInfo')['data'], 'easyswoole.bridge');
+            $current = $this->row($this->query('processInfo')['data'], 'RuntimeTest.dev.Bridge');
             return $current['generation'] > $bridge['generation'] && $current['pid'] !== $bridge['pid'];
         }, 'Bridge replacement');
         $this->check($this->description()['runId'] === $description['runId'], 'Bridge 重启不删除运行描述');
@@ -348,6 +376,8 @@ final class RuntimeIntegration
         if (!$this->readOnly) {
             $config = require $this->root . '/dev.php';
             $config['SERVER_NAME'] = $expectedName;
+            // 首次启动验证默认异常处理，完整重启后验证用户接管。
+            $config['TEST_HTTP_EXCEPTION_HANDLER'] = !$this->daemon;
             $config['MAIN_SERVER']['SETTING']['daemonize'] = false;
             file_put_contents($this->root . '/dev.php', '<?php return ' . var_export($config, true) . ';');
         }
@@ -366,6 +396,13 @@ final class RuntimeIntegration
         }, 'restarted Worker');
         $this->check($worker['processGroup'] === $expectedName . '.dev.Worker', '重启重新读取配置并登记新进程');
         $this->wait(fn () => $this->http('/')[0] === 200, 'restarted HTTP');
+        if (!$this->readOnly && !$this->daemon) {
+            [$status, $body] = $this->http('/handledFailure');
+            $hooks = file_get_contents($this->tempDir . '/http-hooks');
+            $this->check($status === 409 && $body === 'handled', '自定义全局异常处理');
+            $this->check(substr_count($hooks, "exception:/handledFailure\n") === 1
+                && !str_contains($hooks, "after:/handledFailure\n"), '处理器接管一次，返回后不补跑结束钩子');
+        }
         $this->check(substr_count(file_get_contents($this->tempDir . '/events'), "initialize\n") === $initializations + 1
             && substr_count(file_get_contents($this->tempDir . '/events'), "mainServerCreate\n") === $creations + 1, '完整重启按原有生命周期初始化一次');
     }
@@ -389,6 +426,29 @@ final class RuntimeIntegration
         foreach ($pipes as $pipe) { $output .= stream_get_contents($pipe); fclose($pipe); }
         $closed = proc_close($process);
         return ['code' => $status['exitcode'] >= 0 ? $status['exitcode'] : $closed, 'output' => $output];
+    }
+
+    /** 只使用运行描述和标准流，模拟未加载框架客户端的外部运维工具。 */
+    private function directRequest(array $description, string $action, array $arguments = [], ?float $expiresAt = null): array
+    {
+        $stream = stream_socket_client('unix://' . $description['socketPath'], $errno, $error, 2);
+        if (!$stream) { throw new RuntimeException($error, $errno); }
+        try {
+            stream_set_timeout($stream, 2);
+            $body = json_encode(['command' => 'BaseService', 'args' => [
+                'runId' => $description['runId'], 'action' => $action,
+                'arguments' => $arguments, 'expiresAt' => $expiresAt ?? microtime(true) + 2,
+            ]], JSON_THROW_ON_ERROR);
+            $packet = pack('N', strlen($body)) . $body;
+            if (fwrite($stream, $packet) !== strlen($packet)) { throw new RuntimeException('Incomplete write'); }
+            $reply = stream_get_contents($stream);
+            if (strlen($reply) < 4 || unpack('N', $reply)[1] !== strlen($reply) - 4) {
+                throw new RuntimeException('Incomplete Bridge response');
+            }
+            return json_decode(substr($reply, 4), true, flags: JSON_THROW_ON_ERROR);
+        } finally {
+            fclose($stream);
+        }
     }
 
     private function query(string $action, array $arguments = [], ?string $expectedRunId = null): array

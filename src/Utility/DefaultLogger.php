@@ -19,9 +19,9 @@ class DefaultLogger implements LoggerInterface
     {
         $levelStr = $logLevel->name;
         $date = date('Ym');
-        if(!empty($this->prefix)){
+        if ($this->prefix !== null && $this->prefix !== '') {
             $filePath = $this->logDir."/{$this->prefix}.log_{$date}.log";
-        }else{
+        } else {
             $filePath = $this->logDir."/log_{$date}.log";
         }
         $time = date('Y-m-d H:i:s');

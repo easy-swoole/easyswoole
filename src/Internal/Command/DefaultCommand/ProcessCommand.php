@@ -22,10 +22,10 @@ use EasySwoole\EasySwoole\Runtime\BridgeClient;
 use EasySwoole\EasySwoole\Internal\Command\Utility;
 use UnexpectedValueException;
 
-/** 进程组命令负责展示与目标选择，运行侧核对身份并发送信号。 */
+/** CLI 根据进程快照选择目标，交互确认后复核身份并在本机发送信号。 */
 class ProcessCommand implements CommandInterface
 {
-    public function __construct(private ?BridgeClient $runtime = null) {}
+    use ControlsProcesses;
 
     public function definition(): CommandDefinition
     {
@@ -72,7 +72,6 @@ class ProcessCommand implements CommandInterface
     private function kill(Input $input, Console $console, BridgeClient $runtime, BridgeReply $snapshot): CommandResult
     {
         $rows = $snapshot->data;
-        // 选择前检查进程身份，发送信号前由 Bridge 与当前登记信息再次核对。
         foreach ($rows as $row) {
             if (!is_string($row['processId'] ?? null) || !is_int($row['pid'] ?? null)
                 || $row['pid'] <= 0 || !is_int($row['generation'] ?? null)) {
@@ -103,18 +102,26 @@ class ProcessCommand implements CommandInterface
             if (!$console->confirm('Send ' . ($force ? 'SIGKILL' : 'SIGTERM') . " to {$targets}?")) {
                 return CommandResult::success('process selection cancelled', []);
             }
+            // 确认期间进程可能已换代。整批核对完成后再发信号，允许选中 Bridge 自身。
+            $fresh = $runtime->call('processInfo', expectedRunId: $snapshot->runId);
+            if (!$fresh->isSuccess()) {
+                return CommandResult::failure($fresh->message);
+            }
+            if (!is_array($fresh->data)) {
+                throw new UnexpectedValueException('invalid process list returned by Bridge');
+            }
+            $current = array_column($fresh->data, null, 'processId');
+            foreach ($selected as $target) {
+                $row = $current[$target['processId']] ?? null;
+                if (($row['pid'] ?? null) !== $target['pid'] || ($row['generation'] ?? null) !== $target['generation']) {
+                    return CommandResult::failure('selected process has exited or changed; run process kill again');
+                }
+            }
         }
         if (!$selected) {
             return CommandResult::success('No processes matched the specified filters.', []);
         }
-        $reply = $runtime->call('processTerminate', ['targets' => array_map(static fn (array $row) => array_intersect_key($row, array_flip(['processId', 'generation', 'pid'])), $selected),
-            'signal' => $force ? SIGKILL : SIGTERM], expectedRunId: $snapshot->runId);
-        $messages = [];
-        foreach ($reply->data ?? [] as $row) {
-            $name = $row['processName'] ?? $row['target']['processId'] ?? '?';
-            $messages[] = Text::clean($name . ': ' . $row['message'], colors: false);
-        }
-        return new CommandResult($reply->isSuccess() ? 0 : 1, $messages ? implode(PHP_EOL, $messages) : $reply->message, $reply->data);
+        return $this->terminateProcesses($selected, $force ? SIGKILL : SIGTERM);
     }
 
     private function selectProcesses(Console $console, array $choices): array
